@@ -241,6 +241,7 @@ def build_helper_meta(
         ("tool_count", "toolCount"),
         ("duration_seconds", "durationSeconds"),
         ("summary", "summary"),
+        ("delegation_id", "delegationId"),
     ):
         value = kwargs.get(src)
         if value is not None and value != "":

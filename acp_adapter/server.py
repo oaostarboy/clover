@@ -670,6 +670,10 @@ class CloverACPAgent(acp.Agent):
         super().__init__()
         self.session_manager = session_manager or SessionManager()
         self._conn: Optional[acp.Client] = None
+        # Background helper completions (opt-in: _meta.clover.helperJobs).
+        self._helper_jobs = False
+        self._completion_broker = None
+        self._completion_watcher: Optional[asyncio.Task] = None
 
     # ---- Connection lifecycle -----------------------------------------------
 
@@ -1311,10 +1315,17 @@ class CloverACPAgent(acp.Agent):
             resolved_protocol_version,
         )
 
+        from acp_adapter.completions import wants_helper_jobs
+
+        self._helper_jobs = wants_helper_jobs(client_capabilities)
+        if self._helper_jobs:
+            self._start_completion_watcher()
+
         return InitializeResponse(
             protocol_version=acp.PROTOCOL_VERSION,
             agent_info=Implementation(name="clover-c1", version=CLOVER_VERSION),
             agent_capabilities=AgentCapabilities(
+                field_meta={"clover": {"helperJobs": 1}} if self._helper_jobs else None,
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
@@ -1325,6 +1336,35 @@ class CloverACPAgent(acp.Agent):
             ),
             auth_methods=auth_methods,
         )
+
+    def _start_completion_watcher(self) -> None:
+        """Tell an opted-in client when background helpers of its sessions finish."""
+        if self._completion_watcher is not None and not self._completion_watcher.done():
+            return
+        from acp_adapter.completions import (
+            COMPLETION_READY_METHOD,
+            CompletionBroker,
+            run_watcher,
+        )
+
+        def _owned() -> set:
+            return set(self.session_manager._sessions.keys())
+
+        def _idle(session_id: str) -> bool:
+            state = self.session_manager._sessions.get(session_id)
+            return state is not None and not state.is_running
+
+        self._completion_broker = CompletionBroker(_owned, _idle)
+
+        async def _send(params: dict) -> None:
+            if self._conn is not None:
+                await self._conn.ext_notification(COMPLETION_READY_METHOD, params)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._completion_watcher = loop.create_task(run_watcher(self._completion_broker, _send))
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> AuthenticateResponse | None:
         # Only accept authenticate() calls whose method_id matches the
@@ -1802,6 +1842,26 @@ class CloverACPAgent(acp.Agent):
         user_text = _extract_text(prompt).strip()
         user_content = _content_blocks_to_openai_user_content(prompt)
         text_only_prompt = all(isinstance(block, TextContentBlock) for block in prompt)
+
+        # A completion turn the client asked for (``_clover/completion_ready``):
+        # run the stored helper results as this one normal turn.
+        completion = None
+        from acp_adapter.completions import completion_id_from_kwargs
+
+        completion_id = completion_id_from_kwargs(kwargs)
+        if completion_id:
+            broker = self._completion_broker
+            completion = broker.take(completion_id, session_id) if broker else None
+            if completion is None:
+                return PromptResponse(stop_reason="end_turn")
+            with state.runtime_lock:
+                busy = state.is_running
+            if busy:
+                # Never join a running turn: hand it back for a later prompt.
+                broker._pending[completion.id] = completion  # noqa: SLF001
+                return PromptResponse(stop_reason="end_turn")
+            user_text = completion.text
+            user_content = completion.text
         has_content = bool(user_text) or (
             isinstance(user_content, list) and bool(user_content)
         )
@@ -2124,10 +2184,19 @@ class CloverACPAgent(acp.Agent):
             result = await loop.run_in_executor(_executor, ctx.run, _run_agent)
         except Exception:
             logger.exception("Executor error for session %s", session_id)
+            if completion is not None:
+                from acp_adapter.completions import CompletionBroker
+
+                CompletionBroker.settle(completion, delivered=False)
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
             return PromptResponse(stop_reason="end_turn")
+
+        if completion is not None:
+            from acp_adapter.completions import CompletionBroker
+
+            CompletionBroker.settle(completion, delivered=True)
 
         if result.get("messages"):
             state.history = result["messages"]
