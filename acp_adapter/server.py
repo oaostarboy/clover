@@ -63,6 +63,7 @@ from acp.schema import (
 )
 
 from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, build_auth_methods, detect_provider
+from acp_adapter.silence import SilentStreamFilter, filter_final_text
 from acp_adapter.events import (
     _build_plan_update_from_todo_result,
     make_message_cb,
@@ -1996,7 +1997,7 @@ class CloverACPAgent(acp.Agent):
         previous_approval_cb = None
         edit_approval_requester = None
 
-        streamed_message = False
+        silent_filter: SilentStreamFilter | None = None
 
         if conn:
             tool_progress_cb = make_tool_progress_cb(
@@ -2011,11 +2012,10 @@ class CloverACPAgent(acp.Agent):
             step_cb = make_step_cb(conn, session_id, loop, tool_call_ids, tool_call_meta)
             message_cb = make_message_cb(conn, session_id, loop)
 
+            silent_filter = SilentStreamFilter(message_cb)
+
             def stream_delta_cb(text: str) -> None:
-                nonlocal streamed_message
-                if text:
-                    streamed_message = True
-                message_cb(text)
+                silent_filter.feed(text)
 
             approval_cb = make_approval_callback(conn.request_permission, loop, session_id)
             try:
@@ -2228,6 +2228,12 @@ class CloverACPAgent(acp.Agent):
                 )
 
         final_response = result.get("final_response", "")
+        streamed_message = False
+        if silent_filter is not None:
+            silent_filter.flush()
+            streamed_message = silent_filter.sent_any
+        # Same rule as Telegram: a reply that is only [SILENT]/NO_REPLY is not sent.
+        final_response = filter_final_text(final_response)
         cancelled = bool(state.cancel_event and state.cancel_event.is_set())
         interrupted = bool(result.get("interrupted")) or cancelled
         # Clover' local "waiting for model response" interrupt status is metadata,
