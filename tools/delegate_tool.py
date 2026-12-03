@@ -5076,6 +5076,13 @@ def delegate_task(
     _task_todos = [todos or seed_todos(_task_steps[i]) for i, todos in enumerate(_task_todos)]
     _task_steps = [tuple(t['content'] for t in todos) for todos in _task_todos]
     task_list = [{**t, "steps": list(_task_steps[i])} for i, t in enumerate(task_list)]
+    if n_tasks == 1 and isinstance(handoff, dict) and not str(task_list[0].get("title") or "").strip():
+        # No title from the model: the handoff's work phrase makes a better card label than the goal.
+        from agent.delegation_activity import work_to_label
+
+        _work = work_to_label(handoff.get("work"))
+        if _work:
+            task_list[0] = {**task_list[0], "title": _work}
     children = []
     try:
         for i, t in enumerate(task_list):
@@ -5220,7 +5227,7 @@ def delegate_task(
             if isinstance(_identity_ref, dict):
                 from agent.delegation_activity import derive_task_title
 
-                _identity_ref["title"] = derive_task_title(t.get("goal"), t.get("title"))
+                _identity_ref["title"] = derive_task_title(t.get("goal"), t.get("title"), short=True)
                 if live_deleg_id:
                     _identity_ref["delegation_id"] = live_deleg_id
     except Exception as exc:
@@ -6703,8 +6710,9 @@ DELEGATE_TASK_SCHEMA = {
                         "title": {
                             "type": "string",
                             "description": (
-                                "Short label (≤60 chars) shown to the user "
-                                "while this child runs."
+                                "ALWAYS pass this: 2-5 plain words the user "
+                                "sees as the helper's card title, e.g. "
+                                "'Storage check'. Never copy the goal."
                             ),
                         },
                         "route": {
