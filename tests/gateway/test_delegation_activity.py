@@ -231,7 +231,7 @@ async def test_queued_child_is_shown_until_it_starts():
 def test_goal_label_is_short_not_a_cut_goal(goal, expected):
     from agent.delegation_activity import derive_task_title
 
-    title = derive_task_title(goal)
+    title = derive_task_title(goal, short=True)
     assert title == expected
     assert not title.endswith("\u2026") and len(title) <= 32
 
@@ -240,9 +240,9 @@ def test_title_priority_title_then_work_then_goal():
     from agent.delegation_activity import derive_task_title
 
     goal = "Measure RAM usage on this PC again and identify the largest app."
-    assert derive_task_title(goal, explicit="  Fix flood control  ", work="checking storage") == "Fix flood control"
-    assert derive_task_title(goal, work="checking storage") == "Checking storage"
-    assert derive_task_title(goal) == "Measure RAM usage"
+    assert derive_task_title(goal, explicit="  Fix flood control  ", short=True, work="checking storage") == "Fix flood control"
+    assert derive_task_title(goal, short=True, work="checking storage") == "Checking storage"
+    assert derive_task_title(goal, short=True) == "Measure RAM usage"
     assert derive_task_title("", explicit=None) == "Untitled task"
 
 

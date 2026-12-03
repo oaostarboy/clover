@@ -5227,7 +5227,7 @@ def delegate_task(
             if isinstance(_identity_ref, dict):
                 from agent.delegation_activity import derive_task_title
 
-                _identity_ref["title"] = derive_task_title(t.get("goal"), t.get("title"))
+                _identity_ref["title"] = derive_task_title(t.get("goal"), t.get("title"), short=True)
                 if live_deleg_id:
                     _identity_ref["delegation_id"] = live_deleg_id
     except Exception as exc:

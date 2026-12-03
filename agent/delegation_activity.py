@@ -260,8 +260,22 @@ def work_to_label(work: Any) -> str:
     return text[:1].upper() + text[1:]
 
 
-def derive_task_title(goal: Any, explicit: Any = None, limit: int = _TITLE_MAX, work: Any = None) -> str:
-    """Short card title: the task's own ``title``, else handoff ``work``, else a goal label."""
+def derive_task_title(
+    goal: Any, explicit: Any = None, limit: int = _TITLE_MAX, work: Any = None, *, short: bool = False
+) -> str:
+    """Card title. ``short=True`` (app helper cards): own ``title``, else handoff
+    ``work``, else a short goal label. Default keeps the goal's lead sentence."""
+    if not short:
+        raw = str(explicit or "").strip() or str(goal or "").strip()
+        if not raw:
+            return "Untitled task"
+        raw = _redact(raw)
+        first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+        lead = _SENTENCE_END_RE.split(first_line, 1)[0].strip()
+        lead = " ".join(lead.split()).replace("`", "'")
+        if len(lead) <= limit:
+            lead = lead.rstrip(".")
+        return _truncate_words(lead, limit) or "Untitled task"
     given = " ".join(_redact(str(explicit or "")).split()).replace("`", "'")
     if given:
         return _truncate_words(given, limit)
@@ -633,7 +647,7 @@ class DelegationActivityTracker:
                 subagent_id=str(sid) if sid else None,
                 index=index,
                 count=max(1, _as_int(kw.get("task_count"), 1)),
-                title=derive_task_title(kw.get("goal"), kw.get("title")),
+                title=derive_task_title(kw.get("goal"), kw.get("title"), short=True),
                 first_seen=now,
                 last_event_at=now,
             )
@@ -644,7 +658,7 @@ class DelegationActivityTracker:
     def _refresh_identity(child: ChildActivity, kw: Dict[str, Any]) -> None:
         title = kw.get("title")
         if title:
-            child.title = derive_task_title(kw.get("goal"), title)
+            child.title = derive_task_title(kw.get("goal"), title, short=True)
         if kw.get("model") and not child.model:
             child.model = sanitize_text(kw["model"], 48)
         if kw.get("provider") and not child.provider:
