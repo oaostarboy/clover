@@ -217,18 +217,65 @@ def _truncate_words(text: str, limit: int) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def derive_task_title(goal: Any, explicit: Any = None, limit: int = _TITLE_MAX) -> str:
-    """Short human-readable title: the caller's ``title`` or the goal's lead."""
-    raw = str(explicit or "").strip() or str(goal or "").strip()
+_LABEL_MAX_WORDS = 5
+_LABEL_MAX_CHARS = 32
+_LABEL_CLAUSE_RE = re.compile(r"\s+(?:so|to|and then|then|because|while|which|that)\s+|[,;:\u2014\u2013]|\s-\s")
+_LABEL_LEAD_RE = re.compile(
+    r"^(?:(?:please|kindly|can you|could you|go ahead and|just|read-only|read only)\b[\s:,-]*"
+    r"|(?:run|do|make|perform|start|give me)\s+(?:an?|the|one)\b\s*)+",
+    re.IGNORECASE,
+)
+_LABEL_NOISE_RE = re.compile(
+    r"\b(?:harmless|quick|small|tiny|simple|brief|short|read-only|readonly|new)\b"
+    r"|~?\d+(?:-\w+)?(?:\s*(?:min|mins|minutes?|sec|seconds?|steps?))?(?=\s|$)",
+    re.IGNORECASE,
+)
+_LABEL_TAIL_RE = re.compile(r"\s+(?:plus|and|on|for|of|in|from|with|about|using|against)\s+.*$", re.IGNORECASE)
+
+
+def _label_from_goal(goal: str) -> str:
+    """Short rule-based label (<=5 words, <=32 chars) from a goal's first clause."""
+    line = next((ln.strip() for ln in goal.splitlines() if ln.strip()), "")
+    line = _SENTENCE_END_RE.split(line, 1)[0].strip().rstrip(".!?")
+    line = _LABEL_LEAD_RE.sub("", line)
+    clause = ""
+    for part in _LABEL_CLAUSE_RE.split(line):
+        clause = " ".join(_LABEL_NOISE_RE.sub(" ", part).replace("`", "'").split())
+        if clause:
+            break
+    shortened = _LABEL_TAIL_RE.sub("", clause).strip() if len(clause.split()) > 3 else clause
+    words = (shortened or clause).split()[:_LABEL_MAX_WORDS]
+    while len(" ".join(words)) > _LABEL_MAX_CHARS and len(words) > 1:
+        words.pop()
+    label = " ".join(words).strip(" ,;:-")
+    return label[:1].upper() + label[1:] if label else ""
+
+
+def work_to_label(work: Any) -> str:
+    """Handoff ``work`` ("checking storage") as a card label ("Checking storage")."""
+    text = " ".join(_redact(str(work or "")).split()).strip(" .")
+    if not text:
+        return ""
+    text = _truncate_words(text, 40).rstrip("\u2026")
+    return text[:1].upper() + text[1:]
+
+
+def derive_task_title(goal: Any, explicit: Any = None, limit: int = _TITLE_MAX, work: Any = None) -> str:
+    """Short card title: the task's own ``title``, else handoff ``work``, else a goal label."""
+    given = " ".join(_redact(str(explicit or "")).split()).replace("`", "'")
+    if given:
+        return _truncate_words(given, limit)
+    label = work_to_label(work)
+    if label:
+        return label
+    raw = str(goal or "").strip()
     if not raw:
         return "Untitled task"
-    raw = _redact(raw)
+    label = _label_from_goal(_redact(raw))
+    if label:
+        return label
     first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
-    lead = _SENTENCE_END_RE.split(first_line, 1)[0].strip()
-    lead = " ".join(lead.split()).replace("`", "'")
-    if len(lead) <= limit:
-        lead = lead.rstrip(".")
-    return _truncate_words(lead, limit) or "Untitled task"
+    return _truncate_words(" ".join(_redact(first_line).split()), limit) or "Untitled task"
 
 
 def extract_progress_note(content: Any) -> str:

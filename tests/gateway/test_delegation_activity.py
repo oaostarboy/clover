@@ -220,17 +220,37 @@ async def test_queued_child_is_shown_until_it_starts():
     await pub.aclose()
 
 
-def test_title_is_derived_from_goal_when_not_given():
+@pytest.mark.parametrize(
+    "goal,expected",
+    [
+        ("Run a harmless ~3-minute, 5-step read-only test job so Ant can watch live activities update.", "Test job"),
+        ("Read-only: current storage numbers plus a re-verified list of what's safe to delete", "Current storage numbers"),
+        ("Measure RAM usage on this PC again and identify the largest app.", "Measure RAM usage"),
+    ],
+)
+def test_goal_label_is_short_not_a_cut_goal(goal, expected):
     from agent.delegation_activity import derive_task_title
 
-    title = derive_task_title(
-        "Investigate why the Telegram adapter drops edits after flood control. "
-        "Then write a regression test and fix it."
-    )
-    assert title.startswith("Investigate why the Telegram adapter")
-    assert len(title) <= 60
-    assert derive_task_title("x", explicit="  Fix flood control  ") == "Fix flood control"
+    title = derive_task_title(goal)
+    assert title == expected
+    assert not title.endswith("\u2026") and len(title) <= 32
+
+
+def test_title_priority_title_then_work_then_goal():
+    from agent.delegation_activity import derive_task_title
+
+    goal = "Measure RAM usage on this PC again and identify the largest app."
+    assert derive_task_title(goal, explicit="  Fix flood control  ", work="checking storage") == "Fix flood control"
+    assert derive_task_title(goal, work="checking storage") == "Checking storage"
+    assert derive_task_title(goal) == "Measure RAM usage"
     assert derive_task_title("", explicit=None) == "Untitled task"
+
+
+def test_delegate_title_schema_nudges_model_to_always_pass_it():
+    from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+
+    desc = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]["properties"]["title"]["description"]
+    assert "ALWAYS" in desc
 
 
 # ---------------------------------------------------------------------------
