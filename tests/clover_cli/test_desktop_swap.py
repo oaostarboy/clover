@@ -655,3 +655,17 @@ def test_rollback_drops_the_login_entry_only_when_it_points_into_the_app(env):
                     registry_deleter=deleted.append)
     assert ds.forget_registered_host(other, root) is False and deleted == ["CodyncHost"]
     assert ds.forget_registered_host(env.ctx(), root) is False  # linux: nothing to do here
+
+
+def test_rollback_unregisters_the_linux_service_only_when_it_points_into_the_app(env):
+    root = _new_root(env)
+    unit = env.home / ".config/systemd/user/codync-host.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\nExecStart={root}/resources/clover-host/codync-host serve --port 19222\n")
+    log: list = []
+    ctx = env.ctx(command_log=log, env={"XDG_CONFIG_HOME": str(env.home / ".config")})
+    assert ds.forget_registered_host(ctx, root) is True
+    assert not unit.exists()
+    assert ["systemctl", "--user", "disable", "--now", "codync-host.service"] in log
+    unit.write_text("[Service]\nExecStart=/opt/other/codync-host serve\n")
+    assert ds.forget_registered_host(ctx, root) is False and unit.exists()

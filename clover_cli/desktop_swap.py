@@ -130,6 +130,10 @@ def _local_appdata(ctx: SwapContext) -> Path:
     return ctx.local_appdata or Path(ctx.env.get("LOCALAPPDATA") or ctx.home / "AppData" / "Local")
 
 
+def _xdg_config(ctx: SwapContext) -> Path:
+    return Path(ctx.env.get("XDG_CONFIG_HOME") or ctx.home / ".config")
+
+
 def _xdg_data(ctx: SwapContext) -> Path:
     return Path(ctx.env.get("XDG_DATA_HOME") or ctx.home / ".local" / "share")
 
@@ -546,15 +550,39 @@ def _delete_windows_run_value(name: str) -> None:
 
 
 def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
-    """On rollback: drop the app's Windows login entry for its PC-side service,
-    but only when it points INTO the removed ``root``."""
-    if _os(ctx) != "windows":
+    """On rollback: stop and unregister the PC-side service the app set up,
+    but only when its registration points INTO the removed ``root`` (a host
+    installed some other way is never touched). Its data (~/.codync) stays."""
+    os_ = _os(ctx)
+    root_s = str(root).lower()
+    if os_ == "windows":
+        cmd = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
+        if not cmd or root_s not in cmd.lower():
+            return False
+        (ctx.registry_deleter or _delete_windows_run_value)(HOST_RUN_VALUE)
+        return True
+    try:
+        if os_ == "linux":
+            unit = _xdg_config(ctx) / "systemd" / "user" / HOST_SYSTEMD_UNIT
+            if not unit.is_file() or root_s not in unit.read_text(errors="replace").lower():
+                return False
+            _run(ctx, ["systemctl", "--user", "disable", "--now", HOST_SYSTEMD_UNIT],
+                 capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            unit.unlink(missing_ok=True)
+            _run(ctx, ["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=30,
+                 stdin=subprocess.DEVNULL)
+            return True
+        if os_ == "macos":
+            plist = ctx.home / "Library" / "LaunchAgents" / f"{HOST_LAUNCH_AGENT}.plist"
+            if not plist.is_file() or root_s not in plist.read_text(errors="replace").lower():
+                return False
+            _run(ctx, ["launchctl", "bootout", f"gui/{os.getuid()}/{HOST_LAUNCH_AGENT}"],
+                 capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            plist.unlink(missing_ok=True)
+            return True
+    except (OSError, subprocess.SubprocessError):
         return False
-    cmd = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
-    if not cmd or str(root).lower() not in cmd.lower():
-        return False
-    (ctx.registry_deleter or _delete_windows_run_value)(HOST_RUN_VALUE)
-    return True
+    return False
 
 
 def _split_command(cmd: str) -> List[str]:
