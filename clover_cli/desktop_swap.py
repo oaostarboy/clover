@@ -100,6 +100,7 @@ class SwapContext:
     appdata: Optional[Path] = None
     local_appdata: Optional[Path] = None
     env: dict = field(default_factory=lambda: dict(os.environ))
+    registry_reader: Optional[Callable[[str], Optional[str]]] = None
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -357,12 +358,22 @@ def _is_old_linux_launcher(path: Path, install_dir: Path) -> bool:
     return ex.endswith("clover desktop") or str(install_dir / "apps" / "desktop") in ex
 
 
+def _powershell(script: str, env_extra: dict, **kw) -> subprocess.CompletedProcess:
+    """Run a PowerShell snippet; inputs travel in environment variables
+    (``powershell -Command`` does not pass trailing arguments as $args)."""
+    env = dict(os.environ)
+    env.update(env_extra)
+    flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                           "-Command", script], env=env, stdin=subprocess.DEVNULL,
+                          creationflags=flags, **kw)
+
+
 def _windows_lnk_target(path: Path) -> Optional[str]:
-    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($args[0]);"
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CLOVER_LNK);"
           "[Console]::Out.Write($s.TargetPath)")
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps, str(path)],
-                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        r = _powershell(ps, {"CLOVER_LNK": str(path)}, capture_output=True, text=True, timeout=30)
         return r.stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -509,6 +520,66 @@ def _window_shown_since(ctx: SwapContext, since: float) -> bool:
         return False
 
 
+HOST_RUN_VALUE = "CodyncHost"  # HKCU Run value the app registers (CONTRACT.md: hidden id, unchanged)
+HOST_SYSTEMD_UNIT = "codync-host.service"
+HOST_LAUNCH_AGENT = "com.pokai.codync.host"
+
+
+def _windows_run_value(name: str) -> Optional[str]:
+    try:
+        import winreg  # type: ignore
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+            return str(winreg.QueryValueEx(k, name)[0])
+    except (ImportError, OSError):
+        return None
+
+
+def _split_command(cmd: str) -> List[str]:
+    cmd = cmd.strip()
+    if cmd.startswith('"'):
+        exe, _, rest = cmd[1:].partition('"')
+    else:
+        exe, _, rest = cmd.partition(" ")
+    return [exe, *rest.split()]
+
+
+def restart_registered_host(ctx: SwapContext, root: Path) -> Optional[str]:
+    """(Re)start the PC-side service the app registered earlier, but only when
+    that registration points INTO ``root`` (never someone else's host)."""
+    os_ = _os(ctx)
+    root_s = str(root).lower()
+    try:
+        if os_ == "windows":
+            cmd = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
+            if not cmd or root_s not in cmd.lower():
+                return None
+            argv = _split_command(cmd)
+            if ctx.command_log is not None:
+                ctx.command_log.append(["start-host", *argv])
+            flags = 0x00000008 | 0x00000200 | 0x08000000 if sys.platform == "win32" else 0
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, cwd=str(Path(argv[0]).parent), creationflags=flags)
+            return "windows-run-key"
+        if os_ == "linux":
+            r = _run(ctx, ["systemctl", "--user", "cat", HOST_SYSTEMD_UNIT], capture_output=True,
+                     text=True, timeout=15, stdin=subprocess.DEVNULL)
+            if r.returncode != 0 or root_s not in r.stdout.lower():
+                return None
+            _run(ctx, ["systemctl", "--user", "restart", HOST_SYSTEMD_UNIT], capture_output=True,
+                 timeout=30, stdin=subprocess.DEVNULL)
+            return "systemd-user"
+        if os_ == "macos":
+            plist = ctx.home / "Library" / "LaunchAgents" / f"{HOST_LAUNCH_AGENT}.plist"
+            if not plist.is_file() or root_s not in plist.read_text(errors="replace").lower():
+                return None
+            _run(ctx, ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{HOST_LAUNCH_AGENT}"],
+                 capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            return "launchd"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def launch_and_confirm(ctx: SwapContext, exe: Path) -> tuple[bool, str]:
     env = _graphical_env(ctx)
     if env is None:
@@ -598,12 +669,15 @@ def _write_linux_launcher(ctx: SwapContext, root: Path, exe: Path) -> Path:
 
 def _write_windows_shortcuts(ctx: SwapContext, root: Path, exe: Path, places: List[Path]) -> List[Path]:
     ps = ("$sh=New-Object -ComObject WScript.Shell;"
-          "foreach($l in $args[2..($args.Count-1)]){"
+          "foreach($l in ($env:CLOVER_LNKS -split '\\|')){"
           "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $l)|Out-Null;"
-          "$s=$sh.CreateShortcut($l);$s.TargetPath=$args[0];$s.WorkingDirectory=$args[1];"
-          "$s.IconLocation=\"$($args[0]),0\";$s.Save()}")
-    _run(ctx, ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps, str(exe), str(root),
-               *map(str, places)], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+          "$s=$sh.CreateShortcut($l);$s.TargetPath=$env:CLOVER_EXE;$s.WorkingDirectory=$env:CLOVER_ROOT;"
+          "$s.IconLocation=\"$($env:CLOVER_EXE),0\";$s.Save()}")
+    if ctx.command_log is not None:
+        ctx.command_log.append(["powershell-shortcuts", str(exe), *map(str, places)])
+    _powershell(ps, {"CLOVER_EXE": str(exe), "CLOVER_ROOT": str(root),
+                     "CLOVER_LNKS": "|".join(map(str, places))},
+                check=True, capture_output=True, timeout=60)
     return places
 
 
@@ -735,6 +809,10 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     if not exe.exists():
         undo_install()
         return SwapResult("kept_old", MSG_VERIFY, "executable missing")
+    # Moving the earlier install aside stopped its PC-side service; the app
+    # only starts that service when it is not registered yet, so restart the
+    # registered one (it points at the same stable path, now the new files).
+    restart_registered_host(ctx, root)
     ok, why = launch_and_confirm(ctx, exe)
     if not ok:
         stop_processes_under(root)
@@ -758,7 +836,13 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         except OSError as exc:
             errors.append(f"{item.path}: {exc}")
 
-    launchers = _write_launchers(ctx, root, removed, exe)
+    # From here on nothing may abort before the receipt is written: the old
+    # app is already moved aside, and the receipt is what rollback reads.
+    launchers: List[str] = []
+    try:
+        launchers = _write_launchers(ctx, root, removed, exe)
+    except Exception as exc:  # a shortcut that can't be written must not strand the swap
+        errors.append(f"launchers: {exc}")
 
     reclaimed: List[str] = []
     nm = ctx.install_dir / "apps" / "desktop" / "node_modules"

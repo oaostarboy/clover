@@ -599,3 +599,46 @@ def test_release_without_desktop_assets_says_not_shipped(env):
     r = ds.swap_desktop(env.ctx())
     assert r.status == "kept_old" and r.message == ds.MSG_NOT_SHIPPED
     assert rel_dir.exists()
+
+
+def test_launcher_failure_after_confirm_still_writes_receipt_and_rolls_back(env, monkeypatch):
+    """Windows 11 VM, 2026-12-04: the shortcut writer raised AFTER the old app
+    was moved aside, so no receipt was written and the old app was stranded."""
+    rel_dir, _, entry, _ = _old_linux_app(env)
+
+    def boom(*a, **k):
+        raise OSError("shortcut writer failed")
+
+    monkeypatch.setattr(ds, "_write_launchers", boom)
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "installed"
+    rec = json.loads(ds.receipt_path(env.ctx()).read_text())
+    assert any("launchers" in e for e in rec["errors"])
+    assert {x["id"] for x in rec["removed"]} >= {"old-build:apps/desktop/release"}
+    ds.stop_launched(env.launched)
+    assert ds.rollback(env.ctx()).status == "rolled_back"
+    assert (rel_dir / "clover").exists() and entry.exists()
+
+
+def test_reinstall_restarts_the_registered_host_inside_root_only(env, tmp_path):
+    """The app starts its PC-side service only when none is registered. When
+    the swap replaces an earlier install, it restarts the registered one —
+    and never a registration that points outside the install root."""
+    root = _new_root(env)
+    marker = tmp_path / "host-started"
+    script = root / "resources" / "host.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(f"#!/bin/sh\necho started > {marker}\n")
+    script.chmod(0o755)
+    win = env.ctx(platform_key="windows-x64", registry_reader=lambda name: f'"{script}" serve --port 19222')
+    assert ds.restart_registered_host(win, root) == "windows-run-key"
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.05)
+    assert marker.exists()
+    elsewhere = env.ctx(platform_key="windows-x64",
+                        registry_reader=lambda name: '"C:\\\\Other\\\\codync-hostw.exe" serve')
+    assert ds.restart_registered_host(elsewhere, root) is None
+    assert ds.restart_registered_host(env.ctx(platform_key="windows-x64",
+                                              registry_reader=lambda n: None), root) is None
