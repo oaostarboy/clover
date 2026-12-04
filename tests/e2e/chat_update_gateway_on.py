@@ -257,7 +257,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 APP = r"""#!/bin/sh
 if [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi
-ud="${{XDG_CONFIG_HOME:-$HOME/.config}}/Codync"
+ud="${{XDG_CONFIG_HOME:-$HOME/.config}}/Clover Desktop"
 mkdir -p "$ud"
 exec {py} - "$ud" <<'PY'
 import http.server, json, os, sys, datetime

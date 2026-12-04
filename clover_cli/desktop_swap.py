@@ -53,7 +53,7 @@ DEFAULT_REPO = "oaostarboy/clover"
 DEFAULT_API = "https://api.github.com"
 LINUX_LAUNCHER = f"{APP_ID}.desktop"
 OLD_LINUX_LAUNCHER = "clover.desktop"
-USER_DATA_DIRNAME = "Codync"  # pinned by the app; see CONTRACT.md "Data"
+USER_DATA_DIRNAME = "Clover Desktop"  # the app's data folder; see CONTRACT.md "Data"
 
 MSG_NO_CREDENTIAL = (
     "Your desktop app stays as it is for now: this computer has no GitHub sign-in Clover can use."
@@ -526,9 +526,9 @@ def _window_shown_since(ctx: SwapContext, since: float) -> bool:
         return False
 
 
-HOST_RUN_VALUE = "CodyncHost"  # HKCU Run value the app registers (CONTRACT.md: hidden id, unchanged)
-HOST_SYSTEMD_UNIT = "codync-host.service"
-HOST_LAUNCH_AGENT = "com.pokai.codync.host"
+HOST_RUN_VALUE = "CloverDesktopHost"  # HKCU Run value the app registers (CONTRACT.md v4)
+HOST_SYSTEMD_UNIT = "clover-desktop-host.service"
+HOST_LAUNCH_AGENT = "ca.cloverai.desktop.host"
 
 
 def _uid() -> int:
@@ -558,7 +558,7 @@ def _delete_windows_run_value(name: str) -> None:
 def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
     """On rollback: stop and unregister the PC-side service the app set up,
     but only when its registration points INTO the removed ``root`` (a host
-    installed some other way is never touched). Its data (~/.codync) stays."""
+    installed some other way is never touched). Its data (~/.clover-desktop) stays."""
     os_ = _os(ctx)
     root_s = str(root).lower()
     if os_ == "windows":
@@ -717,7 +717,7 @@ def _write_linux_launcher(ctx: SwapContext, root: Path, exe: Path) -> Path:
         "[Desktop Entry]\nType=Application\nName=Clover\nComment=Your Clover agent\n"
         f"Exec={exe} %U\nIcon={icon}\nTerminal=false\n"
         "Categories=Utility;\nStartupWMClass=Clover\n"
-        "MimeType=x-scheme-handler/codync;\n",
+        "MimeType=x-scheme-handler/cloverapp;\n",
         encoding="utf-8",
     )
     os.chmod(path, 0o644)

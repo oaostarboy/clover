@@ -59,7 +59,7 @@ def _free_port() -> int:
 
 GOOD_APP = r"""#!/bin/sh
 if [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi
-ud="${{XDG_CONFIG_HOME:-$HOME/.config}}/Codync"
+ud="${{XDG_CONFIG_HOME:-$HOME/.config}}/Clover Desktop"
 mkdir -p "$ud"
 exec python3 - "$ud" <<'PY'
 import http.server, json, os, sys, time, datetime
@@ -638,7 +638,7 @@ def test_reinstall_restarts_the_registered_host_inside_root_only(env, tmp_path):
         time.sleep(0.05)
     assert marker.exists()
     elsewhere = env.ctx(platform_key="windows-x64",
-                        registry_reader=lambda name: '"C:\\\\Other\\\\codync-hostw.exe" serve')
+                        registry_reader=lambda name: '"C:\\\\Other\\\\clover-hostw.exe" serve')
     assert ds.restart_registered_host(elsewhere, root) is None
     assert ds.restart_registered_host(env.ctx(platform_key="windows-x64",
                                               registry_reader=lambda n: None), root) is None
@@ -648,24 +648,24 @@ def test_rollback_drops_the_login_entry_only_when_it_points_into_the_app(env):
     root = _new_root(env)
     deleted = []
     ctx = env.ctx(platform_key="windows-x64",
-                  registry_reader=lambda n: f'"{root}\\\\resources\\\\codync-hostw.exe" serve --port 19222',
+                  registry_reader=lambda n: f'"{root}\\\\resources\\\\clover-hostw.exe" serve --port 19222',
                   registry_deleter=deleted.append)
-    assert ds.forget_registered_host(ctx, root) is True and deleted == ["CodyncHost"]
+    assert ds.forget_registered_host(ctx, root) is True and deleted == ["CloverDesktopHost"]
     other = env.ctx(platform_key="windows-x64", registry_reader=lambda n: '"C:\\\\Else\\\\h.exe" serve',
                     registry_deleter=deleted.append)
-    assert ds.forget_registered_host(other, root) is False and deleted == ["CodyncHost"]
+    assert ds.forget_registered_host(other, root) is False and deleted == ["CloverDesktopHost"]
     assert ds.forget_registered_host(env.ctx(), root) is False  # linux: nothing to do here
 
 
 def test_rollback_unregisters_the_linux_service_only_when_it_points_into_the_app(env):
     root = _new_root(env)
-    unit = env.home / ".config/systemd/user/codync-host.service"
+    unit = env.home / ".config/systemd/user/clover-desktop-host.service"
     unit.parent.mkdir(parents=True)
-    unit.write_text(f"[Service]\nExecStart={root}/resources/clover-host/codync-host serve --port 19222\n")
+    unit.write_text(f"[Service]\nExecStart={root}/resources/clover-host/clover-host serve --port 19222\n")
     log: list = []
     ctx = env.ctx(command_log=log, env={"XDG_CONFIG_HOME": str(env.home / ".config")})
     assert ds.forget_registered_host(ctx, root) is True
     assert not unit.exists()
-    assert ["systemctl", "--user", "disable", "--now", "codync-host.service"] in log
-    unit.write_text("[Service]\nExecStart=/opt/other/codync-host serve\n")
+    assert ["systemctl", "--user", "disable", "--now", "clover-desktop-host.service"] in log
+    unit.write_text("[Service]\nExecStart=/opt/other/clover-host serve\n")
     assert ds.forget_registered_host(ctx, root) is False and unit.exists()
