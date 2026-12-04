@@ -13,6 +13,8 @@ exec bwrap \
   --tmpfs /run/user \
   --tmpfs "$HOME/.cache" \
   --unshare-net --unshare-pid --die-with-parent \
+  --clearenv \
+  --setenv PATH "$PATH" --setenv LANG C.UTF-8 --setenv TERM dumb \
   --setenv REAL_HOME "$HOME" \
   --setenv HOME /tmp/home \
   --setenv XDG_CONFIG_HOME /tmp/home/.config \

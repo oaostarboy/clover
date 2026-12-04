@@ -151,6 +151,25 @@ def app_executable(ctx: SwapContext, root: Optional[Path] = None) -> Path:
     return root / "Contents" / "MacOS" / "Clover"
 
 
+def manifest_executable(ctx: SwapContext, root: Path, entry: dict) -> Path:
+    """The app executable named by the manifest's ``exec`` (never hard-coded:
+    packaging may rename it). ``exec`` starts with the package's top dir,
+    which becomes ``root``; on macOS it names the bundle and the binary comes
+    from its Info.plist."""
+    rel = Path(str(entry.get("exec") or "").replace("\\", "/"))
+    if _os(ctx) == "macos" or len(rel.parts) < 2:
+        if _os(ctx) == "macos":
+            try:
+                with open(root / "Contents" / "Info.plist", "rb") as f:
+                    name = plistlib.load(f).get("CFBundleExecutable")
+                if name:
+                    return root / "Contents" / "MacOS" / name
+            except (OSError, ValueError):
+                pass
+        return app_executable(ctx, root)
+    return root.joinpath(*rel.parts[1:])
+
+
 def user_data_dir(ctx: SwapContext) -> Path:
     os_ = _os(ctx)
     if os_ == "linux":
@@ -242,12 +261,14 @@ _OPENER = urllib.request.build_opener(_StripAuthOnRedirect)
 
 
 def _get(url: str, token: str, *, accept: str, dest: Optional[Path] = None, limit: int = 0) -> bytes:
-    req = urllib.request.Request(url, headers={
-        "Authorization": f"Bearer {token}",
+    headers = {
         "Accept": accept,
         "User-Agent": "clover-update",
         "X-GitHub-Api-Version": "2022-11-28",
-    })
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with _OPENER.open(req, timeout=60) as resp:
         if dest is None:
             return resp.read()
@@ -514,7 +535,7 @@ def launch_and_confirm(ctx: SwapContext, exe: Path) -> tuple[bool, str]:
 
 # ── unpack / launchers ─────────────────────────────────────────────────────
 
-def _unpack(ctx: SwapContext, archive: Path, staging: Path) -> Path:
+def _unpack(ctx: SwapContext, archive: Path, staging: Path, top_name: Optional[str] = None) -> Path:
     os_ = _os(ctx)
     if os_ == "linux":
         with tarfile.open(archive) as tf:
@@ -525,32 +546,32 @@ def _unpack(ctx: SwapContext, archive: Path, staging: Path) -> Path:
                     if m.name.startswith("/") or ".." in Path(m.name).parts:
                         raise ValueError("unsafe path in package")
                 tf.extractall(staging)
-        top = staging / "clover-desktop"
+        top = staging / (top_name or "clover-desktop")
     elif os_ == "macos":
         # ditto keeps the bundle's symlinks, modes and ad-hoc signature.
         _run(ctx, ["/usr/bin/ditto", "-x", "-k", str(archive), str(staging)], check=True,
              stdin=subprocess.DEVNULL, capture_output=True)
-        top = staging / "Clover.app"
+        top = staging / (top_name or "Clover.app")
     else:
         with zipfile.ZipFile(archive) as zf:
             for n in zf.namelist():
                 if n.startswith(("/", "\\")) or ".." in Path(n).parts:
                     raise ValueError("unsafe path in package")
             zf.extractall(staging)
-        top = staging / "Clover"
+        top = staging / (top_name or "Clover")
     if not top.is_dir():
         raise ValueError("package layout does not match the contract")
     return top
 
 
-def _write_linux_launcher(ctx: SwapContext, root: Path) -> Path:
+def _write_linux_launcher(ctx: SwapContext, root: Path, exe: Path) -> Path:
     apps = _xdg_data(ctx) / "applications"
     apps.mkdir(parents=True, exist_ok=True)
     path = apps / LINUX_LAUNCHER
     icon = root / "resources" / "clover.png"
     path.write_text(
         "[Desktop Entry]\nType=Application\nName=Clover\nComment=Your Clover agent\n"
-        f"Exec={app_executable(ctx, root)} %U\nIcon={icon}\nTerminal=false\n"
+        f"Exec={exe} %U\nIcon={icon}\nTerminal=false\n"
         "Categories=Utility;\nStartupWMClass=Clover\n"
         "MimeType=x-scheme-handler/codync;\n",
         encoding="utf-8",
@@ -559,8 +580,7 @@ def _write_linux_launcher(ctx: SwapContext, root: Path) -> Path:
     return path
 
 
-def _write_windows_shortcuts(ctx: SwapContext, root: Path, places: List[Path]) -> List[Path]:
-    exe = app_executable(ctx, root)
+def _write_windows_shortcuts(ctx: SwapContext, root: Path, exe: Path, places: List[Path]) -> List[Path]:
     ps = ("$sh=New-Object -ComObject WScript.Shell;"
           "foreach($l in $args[2..($args.Count-1)]){"
           "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $l)|Out-Null;"
@@ -571,14 +591,14 @@ def _write_windows_shortcuts(ctx: SwapContext, root: Path, places: List[Path]) -
     return places
 
 
-def _write_launchers(ctx: SwapContext, root: Path, removed: List[dict]) -> List[str]:
+def _write_launchers(ctx: SwapContext, root: Path, removed: List[dict], exe: Path) -> List[str]:
     os_ = _os(ctx)
     if os_ == "linux":
-        return [str(_write_linux_launcher(ctx, root))]
+        return [str(_write_linux_launcher(ctx, root, exe))]
     if os_ == "windows":
         start = _appdata(ctx) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Clover.lnk"
         places = {start} | {Path(r["path"]) for r in removed if r["id"].startswith("windows-shortcut:")}
-        return [str(p) for p in _write_windows_shortcuts(ctx, root, sorted(places))]
+        return [str(p) for p in _write_windows_shortcuts(ctx, root, exe, sorted(places))]
     return []  # macOS: the .app in ~/Applications is the launcher
 
 
@@ -609,9 +629,12 @@ def _rm(path: Path) -> None:
 def swap_desktop(ctx: SwapContext) -> SwapResult:
     if not ctx.platform_key:
         return SwapResult("kept_old", MSG_NOT_SHIPPED, "unsupported platform")
-    token = (ctx.token_provider or git_credential_token)()
-    if not token:
-        return SwapResult("kept_old", MSG_NO_CREDENTIAL)
+    if ctx.api_base.rstrip("/") == DEFAULT_API or ctx.token_provider is not None:
+        token = (ctx.token_provider or git_credential_token)()
+        if not token:
+            return SwapResult("kept_old", MSG_NO_CREDENTIAL)
+    else:
+        token = ""  # test feed (updates.desktop_feed_url): never send a GitHub sign-in
     pub = ctx.public_key_b64 or public_key_b64_default()
     if not pub:
         return SwapResult("kept_old", MSG_VERIFY, "public key missing from core")
@@ -636,7 +659,7 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
 
     root = install_root(ctx)
     receipt = read_receipt(ctx)
-    if receipt and receipt.get("version") == version and app_executable(ctx, root).exists():
+    if receipt and receipt.get("version") == version and Path(receipt.get("exec") or app_executable(ctx, root)).exists():
         return SwapResult("up_to_date", MSG_UP_TO_DATE)
 
     work = root.parent
@@ -653,7 +676,8 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
         if archive.stat().st_size != int(entry["size"]) or digest.decode() != entry["sha256"].lower():
             return SwapResult("kept_old", MSG_VERIFY, "sha256/size mismatch")
         try:
-            top = _unpack(ctx, archive, tmp / "x")
+            parts = Path(str(entry.get("exec") or "").replace("\\", "/")).parts
+            top = _unpack(ctx, archive, tmp / "x", parts[0] if parts else None)
         except Exception as exc:
             return SwapResult("kept_old", MSG_VERIFY, f"unpack: {exc}")
         return _install_confirm_remove(ctx, top, root, version, entry)
@@ -684,7 +708,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         if displaced is not None and displaced.exists():
             _move(displaced, root)
 
-    exe = app_executable(ctx, root)
+    exe = manifest_executable(ctx, root, entry)
     if not exe.exists():
         undo_install()
         return SwapResult("kept_old", MSG_VERIFY, "executable missing")
@@ -711,7 +735,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         except OSError as exc:
             errors.append(f"{item.path}: {exc}")
 
-    launchers = _write_launchers(ctx, root, removed)
+    launchers = _write_launchers(ctx, root, removed, exe)
 
     reclaimed: List[str] = []
     nm = ctx.install_dir / "apps" / "desktop" / "node_modules"
@@ -766,15 +790,37 @@ def rollback(ctx: SwapContext) -> SwapResult:
     return SwapResult("rolled_back", "The previous desktop app is back.")
 
 
+def update_settings(config: Optional[dict] = None) -> tuple[Optional[str], Optional[str]]:
+    """(release tag, feed url) from config.yaml ``updates.desktop_release`` /
+    ``updates.desktop_feed_url``; empty = latest release / GitHub."""
+    if config is None:
+        try:
+            from clover_cli.config import load_config
+            config = load_config() or {}
+        except Exception:
+            config = {}
+    upd = (config or {}).get("updates") or {}
+    tag = str(upd.get("desktop_release") or "").strip() or None
+    feed = str(upd.get("desktop_feed_url") or "").strip().rstrip("/") or None
+    return tag, feed
+
+
 def context_from_install(project_root: Path, *, clover_home: Optional[Path] = None,
-                         release_tag: Optional[str] = None) -> SwapContext:
+                         release_tag: Optional[str] = None,
+                         config: Optional[dict] = None) -> SwapContext:
+    """Swap context for this install. An explicit ``release_tag`` (the
+    ``clover desktop --release`` flag) wins over config.yaml."""
     if clover_home is None:
         from clover_constants import get_clover_home
         clover_home = get_clover_home()
-    return SwapContext(
+    cfg_tag, feed = update_settings(config)
+    ctx = SwapContext(
         platform_key=detect_platform_key(),
         home=Path.home(),
         clover_home=Path(clover_home),
         install_dir=Path(project_root),
-        release_tag=release_tag,
+        release_tag=release_tag or cfg_tag,
     )
+    if feed:
+        ctx.api_base = feed
+    return ctx

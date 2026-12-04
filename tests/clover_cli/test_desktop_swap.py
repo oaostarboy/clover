@@ -125,6 +125,10 @@ class Release:
         }
         self.resign()
         self.requests: list[tuple[str, str | None]] = []
+        # candidate_only: the package lives on a prerelease that is NOT
+        # "latest" (latest = a release without desktop assets).
+        self.candidate_only = False
+        self.require_auth = True
         self.port = _free_port()
         rel = self
 
@@ -135,24 +139,29 @@ class Release:
             def do_GET(self):
                 auth = self.headers.get("Authorization")
                 rel.requests.append((self.path, auth))
-                if auth != f"Bearer {TOKEN}":
+                if rel.require_auth and auth != f"Bearer {TOKEN}":
                     self.send_response(404)
                     self.end_headers()
                     return
+                names = {
+                    1: "desktop-manifest.json",
+                    2: "desktop-manifest.json.sig",
+                    3: rel.asset_name,
+                }
+                candidate = {
+                    "tag_name": f"v{rel.version}",
+                    "prerelease": True,
+                    "assets": [
+                        {"id": i, "name": n,
+                         "url": f"http://127.0.0.1:{rel.port}/repos/{REPO}/releases/assets/{i}"}
+                        for i, n in names.items()
+                    ],
+                }
+                stable = {"tag_name": "v2.1.15", "prerelease": False, "assets": []}
                 if self.path == f"/repos/{REPO}/releases/latest":
-                    names = {
-                        1: "desktop-manifest.json",
-                        2: "desktop-manifest.json.sig",
-                        3: rel.asset_name,
-                    }
-                    body = json.dumps({
-                        "tag_name": f"v{rel.version}",
-                        "assets": [
-                            {"id": i, "name": n,
-                             "url": f"http://127.0.0.1:{rel.port}/repos/{REPO}/releases/assets/{i}"}
-                            for i, n in names.items()
-                        ],
-                    }).encode()
+                    body = json.dumps(stable if rel.candidate_only else candidate).encode()
+                elif self.path.startswith(f"/repos/{REPO}/releases?"):
+                    body = json.dumps([candidate, stable]).encode()
                 elif self.path.startswith(f"/repos/{REPO}/releases/assets/"):
                     i = int(self.path.rsplit("/", 1)[1])
                     body = {1: rel.manifest, 2: rel.sig, 3: rel.package}[i]
@@ -437,3 +446,120 @@ def test_clover_desktop_build_only_installs_prebuilt_never_compiles(env, monkeyp
                         lambda *a, **k: pytest.fail("must not compile Electron"), raising=False)
     hm.cmd_gui(_parse(["desktop", "--build-only"]))
     assert (_new_root(env) / "clover-desktop").exists()
+
+
+# ── release candidate tag (config.yaml updates.desktop_release) ───────────
+
+def test_default_config_installs_latest():
+    from clover_cli.config_defaults import DEFAULT_CONFIG
+
+    assert ds.update_settings(DEFAULT_CONFIG) == (None, None)
+
+
+def test_default_skips_a_candidate_that_is_not_latest(env):
+    env.rel.candidate_only = True
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old"
+    assert not _new_root(env).exists()
+
+
+def test_config_tag_installs_the_candidate(env, monkeypatch):
+    env.rel.candidate_only = True
+    cfg = {"updates": {"desktop_release": f"v{VERSION}"}}
+    ctx = ds.context_from_install(env.install_dir, clover_home=env.clover_home, config=cfg)
+    assert ctx.release_tag == f"v{VERSION}"
+    live = env.ctx(release_tag=ctx.release_tag)
+    r = ds.swap_desktop(live)
+    assert r.status == "installed", (r.message, r.detail)
+    paths = [p for p, _ in env.rel.requests]
+    assert not any(p.endswith("/releases/latest") for p in paths)
+    assert json.loads(ds.receipt_path(live).read_text())["version"] == VERSION
+
+
+def test_unknown_tag_keeps_old_app(env):
+    rel_dir, *_ = _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx(release_tag="v9.9.9-rc.9"))
+    assert r.status == "kept_old"
+    assert r.message == ds.MSG_DOWNLOAD
+    assert rel_dir.exists()
+
+
+def test_flag_beats_config_tag(env):
+    cfg = {"updates": {"desktop_release": "v1-from-config"}}
+    ctx = ds.context_from_install(env.install_dir, clover_home=env.clover_home,
+                                  release_tag="v2-from-flag", config=cfg)
+    assert ctx.release_tag == "v2-from-flag"
+
+
+def test_test_feed_gets_no_github_sign_in_and_still_needs_our_signature(env):
+    env.rel.require_auth = False
+    cfg = {"updates": {"desktop_feed_url": f"http://127.0.0.1:{env.rel.port}/"}}
+    ctx = ds.context_from_install(env.install_dir, clover_home=env.clover_home, config=cfg)
+    assert ctx.api_base == f"http://127.0.0.1:{env.rel.port}"
+    calls = []
+    live = env.ctx(token_provider=None)
+    live.token_provider = None
+    import clover_cli.desktop_swap as mod
+    orig = mod.git_credential_token
+    mod.git_credential_token = lambda *a, **k: calls.append(1) or TOKEN
+    try:
+        r = ds.swap_desktop(live)
+        assert r.status == "installed", (r.message, r.detail)
+        assert calls == []  # no credential lookup for a non-GitHub feed
+        assert all(auth is None for _, auth in env.rel.requests)
+        # A feed can't swap in other code: a key mismatch is refused.
+        other = ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        ds.stop_launched(env.launched)
+        ds.rollback(live)
+        bad = env.ctx(token_provider=None, public_key_b64=base64.b64encode(other).decode())
+        bad.token_provider = None
+        assert ds.swap_desktop(bad).message == ds.MSG_VERIFY
+    finally:
+        mod.git_credential_token = orig
+
+
+def test_clover_update_passes_the_config_tag(env, monkeypatch):
+    """`clover update` (and chat /update) builds its swap context from
+    config.yaml, so the candidate tag reaches the downloader."""
+    from clover_cli import update_cmd
+
+    seen = {}
+
+    def fake_swap(ctx):
+        seen["tag"] = ctx.release_tag
+        return ds.SwapResult("up_to_date", ds.MSG_UP_TO_DATE)
+
+    monkeypatch.setattr(ds, "swap_desktop", fake_swap)
+    monkeypatch.setattr(ds, "update_settings", lambda config=None: ("v2.1.16-rc.1", None))
+    assert update_cmd._swap_to_prebuilt_desktop() is True
+    assert seen["tag"] == "v2.1.16-rc.1"
+
+
+def test_executable_name_comes_from_the_manifest(env):
+    """Packaging may rename the app binary; the swap launches and links
+    whatever the manifest's ``exec`` names, never a hard-coded name."""
+    rel = env.rel
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data, mode in [
+            ("clover-desktop/Clover-Renamed", GOOD_APP.format(version=VERSION).encode(), 0o755),
+            ("clover-desktop/resources/clover.png", b"png", 0o644),
+        ]:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            ti.mode = mode
+            tf.addfile(ti, io.BytesIO(data))
+    rel.package = buf.getvalue()
+    a = rel.manifest_obj["assets"]["linux-x64"]
+    a.update(sha256=hashlib.sha256(rel.package).hexdigest(), size=len(rel.package),
+             exec="clover-desktop/Clover-Renamed")
+    rel.resign()
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "installed", (r.message, r.detail)
+    exe = _new_root(env) / "Clover-Renamed"
+    rec = json.loads(ds.receipt_path(env.ctx()).read_text())
+    assert rec["exec"] == str(exe)
+    entry = (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").read_text()
+    assert f"Exec={exe} %U" in entry
+    assert ds.swap_desktop(env.ctx()).status == "up_to_date"

@@ -3805,6 +3805,17 @@ DEFAULT_CONFIG = {
         # upstream installer is not appropriate for the machine, for example
         # on non-admin accounts where `/Applications` is not writable.
         "refresh_cua_driver": True,
+        # Desktop app release that `clover update` / chat /update installs.
+        # "" (default) = the latest published release. Set a tag such as
+        # "v2.1.16-rc.1" to install a release candidate (a prerelease or
+        # draft that is not "latest"). The package is still verified
+        # against the signing key shipped with Clover either way.
+        "desktop_release": "",
+        # Test feed for the desktop package (release proofs in a VM only).
+        # "" (default) = the private GitHub repo. A non-GitHub feed gets no
+        # GitHub sign-in sent to it; packages must still carry a valid
+        # signature from Clover's key, so a feed can't swap in other code.
+        "desktop_feed_url": "",
     },
 
     # Language Server Protocol — semantic diagnostics from real
