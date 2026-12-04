@@ -291,7 +291,7 @@ Write-Host ('RESULT:' + (@{{calls=$script:calls; browser=$script:browser}} | Con
         failing_npm = self.base / 'failing-npm.ps1'
         failing_npm.write_text('$global:LASTEXITCODE = 23')
         result, _ = self.run_ps(f'''
-$fn = $ast.Find({{param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-Desktop'}}, $true)
+$fn = $ast.Find({{param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-DesktopFromSource'}}, $true)
 Invoke-Expression $fn.Extent.Text
 $InstallDir = {psquote(self.repo)}; $env:TEMP = {psquote(self.base)}
 $env:NODE_DEPS_TIMEOUT = '7'; $script:calls = @(); $threw = $false
@@ -302,7 +302,7 @@ function _Run-NpmInstall($label,$dir,$log,$npm,$scope,$timeout) {{
     $script:calls += @{{cwd=$dir; scope=$scope; timeout=$timeout}}
     return $false
 }}
-try {{ Install-Desktop }} catch {{ $threw = $true }}
+try {{ Install-DesktopFromSource }} catch {{ $threw = $true }}
 Write-Host ('RESULT:' + (@{{calls=$script:calls; threw=$threw}} | ConvertTo-Json -Compress))
 ''')
         self.assertTrue(result["threw"])

@@ -361,6 +361,76 @@ def test_rollback_restores_old_app(env):
     assert ds.rollback(env.ctx()).status == "nothing_to_roll_back"
 
 
+def test_rollback_restores_a_launcher_it_overwrote_even_if_not_recognised(env):
+    """Windows 11 VM, 2026-12-04: the Start-menu Clover.lnk was not recognised
+    as the old app's, the swap overwrote it in place, and rollback deleted it.
+    Same class on Linux: an existing launcher at the new launcher's path."""
+    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    entry.parent.mkdir(parents=True)
+    before = "[Desktop Entry]\nName=Clover\nExec=/opt/someone/else %U\n"
+    entry.write_text(before, encoding="utf-8")
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    assert entry.read_text(encoding="utf-8") != before
+    ds.stop_launched(env.launched)
+    assert ds.rollback(env.ctx()).status == "rolled_back"
+    assert entry.read_text(encoding="utf-8") == before
+
+
+def test_rollback_removes_a_launcher_that_did_not_exist_before(env):
+    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    assert entry.exists()
+    ds.stop_launched(env.launched)
+    assert ds.rollback(env.ctx()).status == "rolled_back"
+    assert not entry.exists()
+
+
+def test_windows_start_and_desktop_shortcuts_are_backed_up_before_overwrite(env, tmp_path):
+    ctx = env.ctx(platform_key="windows-x64", appdata=tmp_path / "Roaming")
+    start = tmp_path / "Roaming/Microsoft/Windows/Start Menu/Programs/Clover.lnk"
+    desk = env.home / "Desktop" / "Clover.lnk"
+    removed = [{"id": "windows-shortcut:Clover.lnk:Desktop", "path": str(desk), "backup": "x"}]
+    places = ds.launcher_places(ctx, removed)
+    assert set(places) == {start, desk}
+    start.parent.mkdir(parents=True)
+    start.write_bytes(b"old start lnk")
+    saved = ds.backup_launchers(places, tmp_path / "bk")
+    assert [s["path"] for s in saved] == [str(start)]
+    assert Path(saved[0]["backup"]).read_bytes() == b"old start lnk"
+
+
+def test_lnk_target_read_retries_an_empty_or_timed_out_answer(monkeypatch):
+    import subprocess as sp
+    calls = []
+
+    def fake(script, env_extra, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sp.TimeoutExpired("powershell", 30)
+        if len(calls) == 2:
+            return sp.CompletedProcess([], 0, stdout="", stderr="")
+        return sp.CompletedProcess([], 0, stdout="C:\\old\\Clover.exe", stderr="")
+
+    monkeypatch.setattr(ds, "_powershell", fake)
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    assert ds._windows_lnk_target(Path("Clover.lnk")) == "C:\\old\\Clover.exe"
+    assert len(calls) == 3
+
+
+def test_credential_helper_with_no_output_means_no_sign_in(monkeypatch):
+    import subprocess as sp
+    seen = []
+
+    def fake_run(args, **kw):
+        seen.append(kw.get("env", {}))
+        return sp.CompletedProcess(args, 0, stdout=None, stderr=None)
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    monkeypatch.setattr(ds.shutil, "which", lambda n: "/usr/bin/gh")
+    assert ds.git_credential_token({}) is None
+    assert all(e.get("GIT_TERMINAL_PROMPT") == "0" and e.get("GCM_INTERACTIVE") == "never" for e in seen)
+
+
 def test_unrelated_launcher_with_same_name_is_not_removed(env):
     entry = env.home / ".local/share/applications/clover.desktop"
     entry.parent.mkdir(parents=True)
