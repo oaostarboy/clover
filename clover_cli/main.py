@@ -8344,7 +8344,7 @@ def _cmd_desktop_prebuilt(args: argparse.Namespace) -> Optional[int]:
         if r.detail:
             logger.info("desktop swap: %s (%s)", r.status, r.detail)
         # The swap already launched + confirmed the app.
-        return 0 if r.status in ("installed", "up_to_date") or getattr(args, "build_only", False) else 1
+        return 0 if r.status in ("installed", "up_to_date", "disabled") or getattr(args, "build_only", False) else 1
     # Open the installed app.
     open_args = ["open", "-a", str(receipt["root"])] if sys.platform == "darwin" else [str(exe)]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}

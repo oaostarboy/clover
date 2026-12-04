@@ -102,6 +102,7 @@ class SwapContext:
     env: dict = field(default_factory=lambda: dict(os.environ))
     registry_reader: Optional[Callable[[str], Optional[str]]] = None
     registry_deleter: Optional[Callable[[str], None]] = None
+    desktop_app: bool = True  # config.yaml updates.desktop_app
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -767,7 +768,12 @@ def _rm(path: Path) -> None:
             pass
 
 
+MSG_DISABLED = "Desktop app updates are off in config.yaml (updates.desktop_app), so your desktop app stays as it is."
+
+
 def swap_desktop(ctx: SwapContext) -> SwapResult:
+    if not ctx.desktop_app:
+        return SwapResult("disabled", MSG_DISABLED)
     if not ctx.platform_key:
         return SwapResult("kept_old", MSG_NOT_SHIPPED, "unsupported platform")
     if ctx.api_base.rstrip("/") == DEFAULT_API or ctx.token_provider is not None:
@@ -965,6 +971,20 @@ def update_settings(config: Optional[dict] = None) -> tuple[Optional[str], Optio
     return tag, feed
 
 
+def desktop_app_updates_enabled(config: Optional[dict] = None) -> bool:
+    """config.yaml ``updates.desktop_app`` (default true)."""
+    if config is None:
+        try:
+            from clover_cli.config import load_config
+            config = load_config() or {}
+        except Exception:
+            config = {}
+    val = ((config or {}).get("updates") or {}).get("desktop_app", True)
+    if isinstance(val, str):
+        return val.strip().lower() not in ("false", "no", "off", "0", "")
+    return bool(val) if val is not None else True
+
+
 def context_from_install(project_root: Path, *, clover_home: Optional[Path] = None,
                          release_tag: Optional[str] = None,
                          config: Optional[dict] = None) -> SwapContext:
@@ -980,6 +1000,7 @@ def context_from_install(project_root: Path, *, clover_home: Optional[Path] = No
         clover_home=Path(clover_home),
         install_dir=Path(project_root),
         release_tag=release_tag or cfg_tag,
+        desktop_app=desktop_app_updates_enabled(config),
     )
     if feed:
         ctx.api_base = feed
