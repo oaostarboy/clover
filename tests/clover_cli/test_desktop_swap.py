@@ -642,3 +642,16 @@ def test_reinstall_restarts_the_registered_host_inside_root_only(env, tmp_path):
     assert ds.restart_registered_host(elsewhere, root) is None
     assert ds.restart_registered_host(env.ctx(platform_key="windows-x64",
                                               registry_reader=lambda n: None), root) is None
+
+
+def test_rollback_drops_the_login_entry_only_when_it_points_into_the_app(env):
+    root = _new_root(env)
+    deleted = []
+    ctx = env.ctx(platform_key="windows-x64",
+                  registry_reader=lambda n: f'"{root}\\\\resources\\\\codync-hostw.exe" serve --port 19222',
+                  registry_deleter=deleted.append)
+    assert ds.forget_registered_host(ctx, root) is True and deleted == ["CodyncHost"]
+    other = env.ctx(platform_key="windows-x64", registry_reader=lambda n: '"C:\\\\Else\\\\h.exe" serve',
+                    registry_deleter=deleted.append)
+    assert ds.forget_registered_host(other, root) is False and deleted == ["CodyncHost"]
+    assert ds.forget_registered_host(env.ctx(), root) is False  # linux: nothing to do here

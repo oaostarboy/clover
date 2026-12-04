@@ -101,6 +101,7 @@ class SwapContext:
     local_appdata: Optional[Path] = None
     env: dict = field(default_factory=lambda: dict(os.environ))
     registry_reader: Optional[Callable[[str], Optional[str]]] = None
+    registry_deleter: Optional[Callable[[str], None]] = None
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -534,6 +535,28 @@ def _windows_run_value(name: str) -> Optional[str]:
         return None
 
 
+def _delete_windows_run_value(name: str) -> None:
+    try:
+        import winreg  # type: ignore
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                            0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
+    except (ImportError, OSError):
+        pass
+
+
+def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
+    """On rollback: drop the app's Windows login entry for its PC-side service,
+    but only when it points INTO the removed ``root``."""
+    if _os(ctx) != "windows":
+        return False
+    cmd = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
+    if not cmd or str(root).lower() not in cmd.lower():
+        return False
+    (ctx.registry_deleter or _delete_windows_run_value)(HOST_RUN_VALUE)
+    return True
+
+
 def _split_command(cmd: str) -> List[str]:
     cmd = cmd.strip()
     if cmd.startswith('"'):
@@ -878,6 +901,8 @@ def rollback(ctx: SwapContext) -> SwapResult:
         return SwapResult("nothing_to_roll_back", "There is no desktop app change to undo.")
     root = Path(rec["root"])
     stop_processes_under(root) if root.exists() else None
+    if not rec.get("previous"):
+        forget_registered_host(ctx, root)
     _rm(root)
     for l in rec.get("launchers", []):
         _rm(Path(l))
