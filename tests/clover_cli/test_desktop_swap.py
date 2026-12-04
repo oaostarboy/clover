@@ -111,7 +111,7 @@ class Release:
         self.manifest_obj = {
             "schema": 1,
             "version": version,
-            "appId": "ca.cloverai.desktop",
+            "appId": "ca.cloverai.clover",
             "environment": "main",
             "hostPort": 19222,
             "assets": {
@@ -256,7 +256,7 @@ def test_fresh_install_launches_and_writes_receipt(env):
     assert r.status == "installed", r.message
     root = _new_root(env)
     assert (root / "clover-desktop").is_file()
-    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    entry = env.home / ".local/share/applications/ca.cloverai.clover.desktop"
     text = entry.read_text()
     assert f"Exec={root / 'clover-desktop'} %U" in text
     assert "StartupWMClass=Clover" in text
@@ -290,7 +290,7 @@ def test_new_app_fails_to_start_keeps_old(env):
         assert r.message.count(".") <= 2 and "\n" not in r.message
         assert rel_dir.exists() and entry.exists() and nm.exists()
         assert not _new_root(env).exists()
-        assert not (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").exists()
+        assert not (env.home / ".local/share/applications/ca.cloverai.clover.desktop").exists()
     finally:
         bad.close()
 
@@ -357,7 +357,7 @@ def test_rollback_restores_old_app(env):
     assert (rel_dir / "clover").exists()
     assert entry.read_text() == entry_text
     assert not _new_root(env).exists()
-    assert not (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").exists()
+    assert not (env.home / ".local/share/applications/ca.cloverai.clover.desktop").exists()
     assert ds.rollback(env.ctx()).status == "nothing_to_roll_back"
 
 
@@ -365,7 +365,7 @@ def test_rollback_restores_a_launcher_it_overwrote_even_if_not_recognised(env):
     """Windows 11 VM, 2026-12-04: the Start-menu Clover.lnk was not recognised
     as the old app's, the swap overwrote it in place, and rollback deleted it.
     Same class on Linux: an existing launcher at the new launcher's path."""
-    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    entry = env.home / ".local/share/applications/ca.cloverai.clover.desktop"
     entry.parent.mkdir(parents=True)
     before = "[Desktop Entry]\nName=Clover\nExec=/opt/someone/else %U\n"
     entry.write_text(before, encoding="utf-8")
@@ -377,7 +377,7 @@ def test_rollback_restores_a_launcher_it_overwrote_even_if_not_recognised(env):
 
 
 def test_rollback_removes_a_launcher_that_did_not_exist_before(env):
-    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    entry = env.home / ".local/share/applications/ca.cloverai.clover.desktop"
     assert ds.swap_desktop(env.ctx()).status == "installed"
     assert entry.exists()
     ds.stop_launched(env.launched)
@@ -450,6 +450,54 @@ def test_swap_never_touches_gateway_or_clover_home(env):
     assert not any("gateway" in " ".join(map(str, c)) for c in calls)
     touched = {p.name for p in env.clover_home.iterdir()}
     assert touched == {"config.yaml", "gateway.pid", "clover-c1", "desktop"}
+
+
+# ── Clover Fork.app (bundle id ca.cloverai.desktop) is never touched ───────
+
+FORK_ID = "ca.cloverai.desktop"  # the owner's own earlier app, NOT ours and NOT the old one
+
+
+def _mac_app(p, bid):
+    (p / "Contents" / "MacOS").mkdir(parents=True)
+    (p / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bid}))
+    (p / "Contents" / "MacOS" / "Clover").write_text("fork-binary")
+    return p
+
+
+def _snapshot(root):
+    return {str(f.relative_to(root)): f.read_bytes() for f in sorted(root.rglob("*")) if f.is_file()}
+
+
+def test_new_app_id_is_not_the_clover_fork_id():
+    assert ds.APP_ID == "ca.cloverai.clover"
+    assert FORK_ID not in (ds.APP_ID, ds.OLD_APP_ID)
+    assert ds.LINUX_LAUNCHER == "ca.cloverai.clover.desktop"
+    assert ds.HOST_LAUNCH_AGENT == "ca.cloverai.clover.host"
+
+
+def test_clover_fork_is_never_the_old_app_to_remove(tmp_path):
+    sys_apps = tmp_path / "Applications"
+    home = tmp_path / "home"
+    forks = [_mac_app(sys_apps / "Clover Fork.app", FORK_ID),
+             _mac_app(sys_apps / "Clover.app", FORK_ID),
+             _mac_app(home / "Applications" / "Clover.app", FORK_ID)]
+    found = ds.old_app_identifiers("macos-universal", home=home, install_dir=tmp_path / "i",
+                                   system_applications=sys_apps)
+    assert not ({f.path for f in found} & set(forks))
+    for f in forks:
+        assert not ds.is_our_app(f)
+
+
+def test_clover_fork_at_our_install_path_is_never_replaced(env, tmp_path):
+    sys_apps = tmp_path / "Applications"
+    fork_sys = _mac_app(sys_apps / "Clover Fork.app", FORK_ID)
+    fork_home = _mac_app(env.home / "Applications" / "Clover.app", FORK_ID)
+    before = (_snapshot(fork_sys), _snapshot(fork_home))
+    r = ds.swap_desktop(env.ctx(platform_key="macos-universal", system_applications=sys_apps))
+    assert r.status == "kept_old"
+    assert (_snapshot(fork_sys), _snapshot(fork_home)) == before
+    assert env.rel.requests == []  # nothing was even downloaded
+    assert not (env.clover_home / "desktop" / "backup").exists()
 
 
 # ── other OS identifier rules (pure, no launch) ────────────────────────────
@@ -631,7 +679,7 @@ def test_executable_name_comes_from_the_manifest(env):
     exe = _new_root(env) / "Clover-Renamed"
     rec = json.loads(ds.receipt_path(env.ctx()).read_text())
     assert rec["exec"] == str(exe)
-    entry = (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").read_text()
+    entry = (env.home / ".local/share/applications/ca.cloverai.clover.desktop").read_text()
     assert f"Exec={exe} %U" in entry
     assert ds.swap_desktop(env.ctx()).status == "up_to_date"
 

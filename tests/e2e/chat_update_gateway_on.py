@@ -296,7 +296,7 @@ def make_release(version: str, host_port: int):
     pkg = buf.getvalue()
     name = f"clover-desktop-{version}-linux-x64.tar.gz"
     manifest = json.dumps({
-        "schema": 1, "version": version, "appId": "ca.cloverai.desktop", "environment": "main",
+        "schema": 1, "version": version, "appId": "ca.cloverai.clover", "environment": "main",
         "hostPort": host_port,
         "assets": {"linux-x64": {"name": name, "sha256": hashlib.sha256(pkg).hexdigest(),
                                  "size": len(pkg), "exec": "clover-desktop/clover-desktop"}},
@@ -541,7 +541,7 @@ def main() -> int:
     RESULTS["P1 pulled"] = sha == target
     RESULTS["P2 desktop installed+old removed"] = bool(
         receipt.get("version") == "2.1.16-rc.1" and not old_entry.exists() and not old_rel.exists()
-        and (HOME / ".local/share/applications/ca.cloverai.desktop.desktop").exists())
+        and (HOME / ".local/share/applications/ca.cloverai.clover.desktop").exists())
     RESULTS["P3 exactly one gateway, new pid, held 60s"] = (
         len(final) == 1 and final[0] not in pre and all(len(s) == 1 and s == final for s in samples))
     RESULTS["P4 state running, no stale restart"] = (

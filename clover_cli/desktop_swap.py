@@ -45,7 +45,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
-APP_ID = "ca.cloverai.desktop"
+APP_ID = "ca.cloverai.clover"
+# "Clover Fork.app" on the maintainer's Mac carries this id: it is neither our
+# app nor the old one, and the update never moves, replaces or removes it.
+FOREIGN_APP_IDS = frozenset({"ca.cloverai.desktop"})
 OLD_APP_ID = "com.cloverc1.clover"
 ENVIRONMENT = "main"
 HOST_PORT = 19222
@@ -350,6 +353,11 @@ def _bundle_id(app: Path) -> Optional[str]:
         return None
 
 
+def is_our_app(app: Path) -> bool:
+    """True only for an installed macOS app carrying our release bundle id."""
+    return _bundle_id(app) == APP_ID
+
+
 def _is_old_linux_launcher(path: Path, install_dir: Path) -> bool:
     """clover.desktop written by linux_desktop_entry.py: Exec runs `clover desktop`
     (or the old build inside the install dir) and StartupWMClass=Clover."""
@@ -538,7 +546,7 @@ def _window_shown_since(ctx: SwapContext, since: float) -> bool:
 
 HOST_RUN_VALUE = "CloverDesktopHost"  # HKCU Run value the app registers (CONTRACT.md v4)
 HOST_SYSTEMD_UNIT = "clover-desktop-host.service"
-HOST_LAUNCH_AGENT = "ca.cloverai.desktop.host"
+HOST_LAUNCH_AGENT = f"{APP_ID}.host"
 
 
 def _uid() -> int:
@@ -814,6 +822,10 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
         return SwapResult("disabled", MSG_DISABLED)
     if not ctx.platform_key:
         return SwapResult("kept_old", MSG_NOT_SHIPPED, "unsupported platform")
+    root = install_root(ctx)
+    if _os(ctx) == "macos" and root.exists() and _bundle_id(root) not in (APP_ID, OLD_APP_ID):
+        # Someone else's app (e.g. Clover Fork.app) sits at our path: leave it alone.
+        return SwapResult("kept_old", MSG_START, f"foreign app at install path ({_bundle_id(root)})")
     if ctx.api_base.rstrip("/") == DEFAULT_API or ctx.token_provider is not None:
         token = (ctx.token_provider or git_credential_token)()
         if not token:
