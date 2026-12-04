@@ -58,6 +58,10 @@ def install_macos_desktop_entry(
     """Install/copy Clover.app into /Applications or ~/Applications (macOS, best-effort)."""
     if not is_macos() and preferred_dest is None:
         return None
+    from clover_cli.desktop_swap import prebuilt_app_installed
+
+    if prebuilt_app_installed():
+        return None  # the prebuilt Clover.app is installed; never copy the old build back
 
     # 1. Locate source Clover.app
     source_app: Optional[Path] = None
@@ -185,6 +189,10 @@ def install_windows_desktop_entry(
     """Create Start Menu and Desktop shortcuts for Clover.exe (Windows, best-effort)."""
     if not is_windows() and custom_shortcut_paths is None:
         return []
+    from clover_cli.desktop_swap import prebuilt_app_installed
+
+    if prebuilt_app_installed():
+        return []  # the prebuilt app owns Clover.lnk now
 
     target_exe: Optional[Path] = None
     if packaged_executable is not None and packaged_executable.exists():

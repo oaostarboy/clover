@@ -194,6 +194,23 @@ def read_receipt(ctx: SwapContext) -> Optional[dict]:
         return None
 
 
+def prebuilt_app_installed(clover_home: Optional[Path] = None) -> bool:
+    """True once the prebuilt app is installed (a swap receipt exists).
+
+    The old launcher writers (``linux_desktop_entry.install_desktop_entry``,
+    ``desktop_app_entry.install_*_desktop_entry``) check this and stand down:
+    the updater users run today reloads those modules from the freshly pulled
+    code and calls them right after the desktop step, which would otherwise
+    put the old ``clover.desktop`` / ``Clover.lnk`` straight back."""
+    try:
+        if clover_home is None:
+            from clover_constants import get_clover_home
+            clover_home = get_clover_home()
+        return (Path(clover_home) / "desktop" / "swap-receipt.json").is_file()
+    except Exception:
+        return False
+
+
 def public_key_b64_default() -> Optional[str]:
     p = Path(__file__).resolve().parent.parent / "packaging" / "desktop-release-public-key.txt"
     try:

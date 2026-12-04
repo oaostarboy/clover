@@ -563,3 +563,28 @@ def test_executable_name_comes_from_the_manifest(env):
     entry = (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").read_text()
     assert f"Exec={exe} %U" in entry
     assert ds.swap_desktop(env.ctx()).status == "up_to_date"
+
+
+def test_released_updater_cannot_put_the_old_launchers_back(env, monkeypatch):
+    """The updater users run today (5a52b0f6) reloads linux_desktop_entry /
+    desktop_app_entry from the pulled code and calls them after the desktop
+    step. Once the prebuilt app is installed they must write nothing."""
+    import importlib
+
+    from clover_cli import desktop_app_entry, linux_desktop_entry
+
+    monkeypatch.setenv("CLOVER_HOME", str(env.clover_home))
+    _old_linux_app(env)
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    old_entry = env.home / ".local/share/applications/clover.desktop"
+    assert not old_entry.exists()
+    importlib.reload(linux_desktop_entry)
+    importlib.reload(desktop_app_entry)
+    monkeypatch.setattr(linux_desktop_entry, "is_supported", lambda: True)
+    assert linux_desktop_entry.install_desktop_entry(env.install_dir) is None
+    assert not old_entry.exists()
+    assert desktop_app_entry.install_windows_desktop_entry(
+        env.install_dir / "apps/desktop", custom_shortcut_paths=[env.tmp / "Clover.lnk"]) == []
+    assert desktop_app_entry.install_macos_desktop_entry(
+        env.install_dir / "apps/desktop", preferred_dest=env.tmp / "Applications") is None
+    assert not (env.tmp / "Clover.lnk").exists() and not (env.tmp / "Applications").exists()

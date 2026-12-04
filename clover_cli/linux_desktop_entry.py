@@ -185,6 +185,10 @@ def install_desktop_entry(project_root: Path) -> Optional[Path]:
     """
     if not is_supported():
         return None
+    from clover_cli.desktop_swap import prebuilt_app_installed
+
+    if prebuilt_app_installed():
+        return None  # the prebuilt app has its own launcher (ca.cloverai.desktop.desktop)
 
     entry_path = desktop_entry_path()
     icon = icon_path(project_root)
