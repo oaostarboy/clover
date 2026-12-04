@@ -589,3 +589,13 @@ def test_released_updater_cannot_put_the_old_launchers_back(env, monkeypatch):
     assert desktop_app_entry.install_macos_desktop_entry(
         env.install_dir / "apps/desktop", preferred_dest=env.tmp / "Applications") is None
     assert not (env.tmp / "Clover.lnk").exists() and not (env.tmp / "Applications").exists()
+
+
+def test_release_without_desktop_assets_says_not_shipped(env):
+    """Core can ship (merge to main) before the packages are attached to the
+    latest release: users keep the old app and hear 'no new app yet'."""
+    env.rel.candidate_only = True  # latest = v2.1.15 with no assets
+    rel_dir, *_ = _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old" and r.message == ds.MSG_NOT_SHIPPED
+    assert rel_dir.exists()

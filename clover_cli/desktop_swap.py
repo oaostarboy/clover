@@ -658,6 +658,13 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
     try:
         rel = _release(ctx, token)
         assets = {a["name"]: a for a in rel.get("assets", [])}
+    except Exception as exc:
+        return SwapResult("kept_old", MSG_DOWNLOAD, f"release: {exc}")
+    if "desktop-manifest.json" not in assets or "desktop-manifest.json.sig" not in assets:
+        # A release without desktop assets (e.g. core shipped before the app
+        # packages were attached): nothing to install yet, not an error.
+        return SwapResult("kept_old", MSG_NOT_SHIPPED, f"no desktop assets on {rel.get('tag_name')}")
+    try:
         man_b = _get(assets["desktop-manifest.json"]["url"], token, accept="application/octet-stream")
         sig_b = _get(assets["desktop-manifest.json.sig"]["url"], token, accept="application/octet-stream")
     except Exception as exc:
