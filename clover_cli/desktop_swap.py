@@ -531,6 +531,11 @@ HOST_SYSTEMD_UNIT = "codync-host.service"
 HOST_LAUNCH_AGENT = "com.pokai.codync.host"
 
 
+def _uid() -> int:
+    """macOS/Linux user id (launchctl gui/<uid>); never reached on Windows."""
+    return getattr(os, "getuid", lambda: 0)()
+
+
 def _windows_run_value(name: str) -> Optional[str]:
     try:
         import winreg  # type: ignore
@@ -565,7 +570,7 @@ def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
     try:
         if os_ == "linux":
             unit = _xdg_config(ctx) / "systemd" / "user" / HOST_SYSTEMD_UNIT
-            if not unit.is_file() or root_s not in unit.read_text(errors="replace").lower():
+            if not unit.is_file() or root_s not in unit.read_text(encoding="utf-8", errors="replace").lower():
                 return False
             _run(ctx, ["systemctl", "--user", "disable", "--now", HOST_SYSTEMD_UNIT],
                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
@@ -575,9 +580,9 @@ def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
             return True
         if os_ == "macos":
             plist = ctx.home / "Library" / "LaunchAgents" / f"{HOST_LAUNCH_AGENT}.plist"
-            if not plist.is_file() or root_s not in plist.read_text(errors="replace").lower():
+            if not plist.is_file() or root_s not in plist.read_text(encoding="utf-8", errors="replace").lower():
                 return False
-            _run(ctx, ["launchctl", "bootout", f"gui/{os.getuid()}/{HOST_LAUNCH_AGENT}"],
+            _run(ctx, ["launchctl", "bootout", f"gui/{_uid()}/{HOST_LAUNCH_AGENT}"],
                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
             plist.unlink(missing_ok=True)
             return True
@@ -622,9 +627,9 @@ def restart_registered_host(ctx: SwapContext, root: Path) -> Optional[str]:
             return "systemd-user"
         if os_ == "macos":
             plist = ctx.home / "Library" / "LaunchAgents" / f"{HOST_LAUNCH_AGENT}.plist"
-            if not plist.is_file() or root_s not in plist.read_text(errors="replace").lower():
+            if not plist.is_file() or root_s not in plist.read_text(encoding="utf-8", errors="replace").lower():
                 return None
-            _run(ctx, ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{HOST_LAUNCH_AGENT}"],
+            _run(ctx, ["launchctl", "kickstart", "-k", f"gui/{_uid()}/{HOST_LAUNCH_AGENT}"],
                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
             return "launchd"
     except (OSError, subprocess.SubprocessError):
