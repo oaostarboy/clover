@@ -395,16 +395,15 @@ def old_app_identifiers(
             out.append(OldItem(f"linux-launcher:{OLD_LINUX_LAUNCHER}", entry))
     elif os_ == "macos":
         for folder in (system_applications, home / "Applications"):
-            for name in ("Clover.app", "Clover Fork.app"):
-                app = folder / name
-                if exclude is not None and app == exclude:
-                    continue
-                bid = _bundle_id(app) if app.is_dir() else None
-                if bid == OLD_APP_ID:
-                    out.append(OldItem(f"mac-app:{OLD_APP_ID}:{app}", app))
-                elif bid == APP_ID and name == "Clover Fork.app":
-                    # The earlier fork build ("Clover Fork", 0.1.x) shares our id.
-                    out.append(OldItem(f"mac-app:{APP_ID}-fork:{app}", app))
+            # Only Clover.app with the old bundle id. "Clover Fork.app" (an
+            # earlier build that only ever existed on the maintainer's Mac) is
+            # deliberately left alone: he removes it himself.
+            app = folder / "Clover.app"
+            if exclude is not None and app == exclude:
+                continue
+            bid = _bundle_id(app) if app.is_dir() else None
+            if bid == OLD_APP_ID:
+                out.append(OldItem(f"mac-app:{OLD_APP_ID}:{app}", app))
     elif os_ == "windows":
         appdata = appdata or home / "AppData" / "Roaming"
         old_root = str(release).lower().replace("/", "\\")

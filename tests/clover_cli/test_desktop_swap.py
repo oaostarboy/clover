@@ -397,7 +397,8 @@ def test_macos_old_app_matched_by_bundle_id(tmp_path):
     found = ds.old_app_identifiers("macos-universal", home=home, install_dir=tmp_path / "i",
                                    system_applications=sys_apps)
     paths = {f.path for f in found}
-    assert old in paths and fork in paths and other not in paths
+    assert old in paths and other not in paths
+    assert fork not in paths  # left for its owner to remove by hand
 
 
 def test_windows_old_shortcuts_matched_by_target(tmp_path):
