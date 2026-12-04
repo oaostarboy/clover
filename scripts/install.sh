@@ -3456,6 +3456,24 @@ install_desktop_voice_deps() {
 install_desktop() {
     local desktop_dir="$INSTALL_DIR/apps/desktop"
 
+    # The desktop app ships prebuilt and verified (sha256 + ed25519) as a
+    # release asset of Clover core. `clover desktop --install` downloads it
+    # with the credential git already used for the clone, opens it, and only
+    # then retires any old on-machine build. No Node/Electron compile here.
+    local py="$INSTALL_DIR/venv/bin/python"
+    [ -x "$py" ] || py="$(command -v python3)"
+    log_info "Installing the Clover desktop app..."
+    if ( cd "$INSTALL_DIR" && CLOVER_HOME="$CLOVER_HOME" "$py" -m clover_cli.main desktop --install ); then
+        log_success "Desktop app installed"
+    else
+        log_warn "Desktop app not installed now; run 'clover desktop' later"
+    fi
+    return 0
+}
+
+_install_desktop_from_source() {
+    local desktop_dir="$INSTALL_DIR/apps/desktop"
+
     # The desktop stage only runs when a build is explicitly requested
     # (--include-desktop / 'desktop' stage), so a missing toolchain is a hard
     # failure, not a silent skip — a silent skip yields a "complete" install

@@ -4189,6 +4189,23 @@ function Install-DesktopVoiceDeps {
 }
 
 function Install-Desktop {
+    # The desktop app ships prebuilt and verified (sha256 + ed25519) as a
+    # release asset of Clover core. `clover desktop --install` downloads it
+    # with the credential git already used for the clone, opens it, and only
+    # then retires any old on-machine build. No Node/Electron compile here.
+    $py = Join-Path $InstallDir "venv\Scripts\python.exe"
+    if (-not (Test-Path $py)) { Write-Warn "Desktop app not installed now; run 'clover desktop' later"; return }
+    Write-Info "Installing the Clover desktop app..."
+    Push-Location $InstallDir
+    try {
+        $env:CLOVER_HOME = $CloverHome
+        & $py -m clover_cli.main desktop --install
+        if ($LASTEXITCODE -eq 0) { Write-Success "Desktop app installed" }
+        else { Write-Warn "Desktop app not installed now; run 'clover desktop' later" }
+    } finally { Pop-Location }
+}
+
+function Install-DesktopFromSource {
     # Build apps/desktop into a launchable Clover.exe. Only called from
     # Stage-Desktop, which is itself only included in the manifest when
     # -IncludeDesktop was passed to install.ps1.

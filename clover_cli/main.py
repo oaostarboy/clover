@@ -8319,8 +8319,50 @@ def _register_desktop_launchers(desktop_dir: Path, packaged_executable: Optional
             logger.debug("Could not install Windows desktop shortcuts: %s", exc)
 
 
+def _cmd_desktop_prebuilt(args: argparse.Namespace) -> Optional[int]:
+    """Prebuilt desktop app path (install / rollback / open).
+
+    Returns an exit code when handled, ``None`` to fall through to the
+    developer source build (``--source`` / ``--force-build``).
+    """
+    from clover_cli import desktop_swap
+
+    ctx = desktop_swap.context_from_install(PROJECT_ROOT, release_tag=getattr(args, "release", None))
+    if getattr(args, "rollback", False):
+        r = desktop_swap.rollback(ctx)
+        print(r.message)
+        return 0 if r.status in ("rolled_back", "nothing_to_roll_back") else 1
+    if getattr(args, "source", False) or getattr(args, "force_build", False) or getattr(
+        args, "setup_tcc_identity", False
+    ):
+        return None  # developer build of apps/desktop
+    receipt = desktop_swap.read_receipt(ctx)
+    exe = Path(receipt["exec"]) if receipt else None
+    if getattr(args, "install", False) or getattr(args, "build_only", False) or not (exe and exe.exists()):
+        r = desktop_swap.swap_desktop(ctx)
+        print(r.message)
+        if r.detail:
+            logger.info("desktop swap: %s (%s)", r.status, r.detail)
+        # The swap already launched + confirmed the app.
+        return 0 if r.status in ("installed", "up_to_date") or getattr(args, "build_only", False) else 1
+    # Open the installed app.
+    open_args = ["open", "-a", str(receipt["root"])] if sys.platform == "darwin" else [str(exe)]
+    kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        kw["creationflags"] = 0x00000008 | 0x00000200
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen(open_args, **kw)
+    return 0
+
+
 def cmd_gui(args: argparse.Namespace):
-    """Build and launch the native Electron desktop GUI."""
+    """Open the Clover desktop app (prebuilt); dev flags build apps/desktop."""
+    rc = _cmd_desktop_prebuilt(args)
+    if rc is not None:
+        if rc:
+            sys.exit(rc)
+        return
     desktop_dir = PROJECT_ROOT / "apps" / "desktop"
     if not (desktop_dir / "package.json").exists():
         print(f"Desktop GUI source not found at: {desktop_dir}")

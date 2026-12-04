@@ -406,3 +406,34 @@ def test_windows_old_shortcuts_matched_by_target(tmp_path):
                                    appdata=appdata, lnk_target=lambda p: targets[p])
     paths = {f.path for f in found}
     assert start in paths and desk not in paths
+
+
+# ── `clover desktop` routing (real CLI parser) ─────────────────────────────
+
+def _parse(argv):
+    import argparse
+    from clover_cli.subcommands.gui import build_gui_parser
+    p = argparse.ArgumentParser()
+    sp = p.add_subparsers()
+    build_gui_parser(sp, cmd_gui=lambda a: None)
+    return p.parse_args(argv)
+
+
+def test_clover_desktop_rollback_routes_to_receipt(env, monkeypatch, capsys):
+    from clover_cli import main as hm
+    _old_linux_app(env)
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    ds.stop_launched(env.launched)
+    monkeypatch.setattr(ds, "context_from_install", lambda root, **k: env.ctx())
+    hm.cmd_gui(_parse(["desktop", "--rollback"]))
+    assert "previous desktop app is back" in capsys.readouterr().out
+    assert (env.install_dir / "apps/desktop/release/linux-unpacked/clover").exists()
+
+
+def test_clover_desktop_build_only_installs_prebuilt_never_compiles(env, monkeypatch):
+    from clover_cli import main as hm
+    monkeypatch.setattr(ds, "context_from_install", lambda root, **k: env.ctx())
+    monkeypatch.setattr(hm, "_run_logged_subprocess",
+                        lambda *a, **k: pytest.fail("must not compile Electron"), raising=False)
+    hm.cmd_gui(_parse(["desktop", "--build-only"]))
+    assert (_new_root(env) / "clover-desktop").exists()
