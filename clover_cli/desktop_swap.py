@@ -1,0 +1,780 @@
+"""Install the prebuilt Clover desktop app and retire the old on-machine build.
+
+Flow (``swap_desktop``), one path, no fallbacks:
+
+1. Get a GitHub token from the credential git already uses on this machine
+   (``git credential fill`` for github.com, then ``gh auth token``). None →
+   keep the old app, one plain sentence.
+2. Fetch ``desktop-manifest.json`` + ``.sig`` from the private core repo's
+   release, verify the ed25519 signature with the public key committed in
+   ``packaging/desktop-release-public-key.txt``, check appId + environment.
+3. Download this OS's package, check size + sha256, unpack beside the install
+   root, rename into place (the old app is not touched yet).
+4. Launch the new app and confirm it is really up: process alive, host
+   answering on its port, a window-shown marker newer than the launch.
+5. Only then move the old app aside by EXACT identifiers (see
+   ``old_app_identifiers``), write launchers, reclaim the old build cache
+   and write a receipt.  Anything failing before step 5 removes the new app
+   and leaves the old one exactly as it was.
+
+``rollback`` reverses a swap from the receipt.  Never touches CLOVER_HOME
+content other than ``<CLOVER_HOME>/desktop/``, the gateway, or the CLI.
+Package contract: shots/release/CONTRACT.md (R1 → R2), schema 1.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as _dt
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, List, Optional
+
+APP_ID = "ca.cloverai.desktop"
+OLD_APP_ID = "com.cloverc1.clover"
+ENVIRONMENT = "main"
+HOST_PORT = 19222
+DEFAULT_REPO = "oaostarboy/clover"
+DEFAULT_API = "https://api.github.com"
+LINUX_LAUNCHER = f"{APP_ID}.desktop"
+OLD_LINUX_LAUNCHER = "clover.desktop"
+USER_DATA_DIRNAME = "Codync"  # pinned by the app; see CONTRACT.md "Data"
+
+MSG_NO_CREDENTIAL = (
+    "Your desktop app stays as it is for now: this computer has no GitHub sign-in Clover can use."
+)
+MSG_NOT_SHIPPED = "Your desktop app stays as it is: there is no new desktop app for this computer yet."
+MSG_DOWNLOAD = "Your desktop app stays as it is: the new one could not be downloaded, try /update again later."
+MSG_VERIFY = "Your desktop app stays as it is: the new download failed its safety check."
+MSG_START = "Your desktop app stays as it is: the new one did not start, so nothing was changed."
+MSG_NO_DISPLAY = "Your desktop app stays as it is: open your desktop session and run /update again."
+MSG_DONE = "The new Clover desktop app is installed and open."
+MSG_UP_TO_DATE = "The Clover desktop app is up to date."
+
+
+@dataclass
+class SwapResult:
+    status: str  # installed | up_to_date | kept_old | rolled_back | nothing_to_roll_back
+    message: str
+    detail: str = ""
+
+
+@dataclass
+class OldItem:
+    id: str
+    path: Path
+
+
+@dataclass
+class SwapContext:
+    platform_key: Optional[str]
+    home: Path
+    clover_home: Path
+    install_dir: Path
+    api_base: str = DEFAULT_API
+    repo: str = DEFAULT_REPO
+    release_tag: Optional[str] = None
+    public_key_b64: Optional[str] = None
+    token_provider: Optional[Callable[[], Optional[str]]] = None
+    host_port: int = HOST_PORT
+    confirm_timeout: float = 90.0
+    min_alive: float = 10.0
+    on_launch: Optional[Callable[[subprocess.Popen], None]] = None
+    command_log: Optional[list] = None
+    system_applications: Path = Path("/Applications")
+    appdata: Optional[Path] = None
+    local_appdata: Optional[Path] = None
+    env: dict = field(default_factory=lambda: dict(os.environ))
+
+
+# ── paths ──────────────────────────────────────────────────────────────────
+
+def detect_platform_key() -> Optional[str]:
+    m = platform.machine().lower()
+    if sys.platform.startswith("linux") and m in ("x86_64", "amd64"):
+        return "linux-x64"
+    if sys.platform == "win32" and m in ("amd64", "x86_64"):
+        return "windows-x64"
+    if sys.platform == "darwin":
+        return "macos-universal"
+    return None
+
+
+def _os(ctx_or_key) -> str:
+    key = ctx_or_key if isinstance(ctx_or_key, str) else ctx_or_key.platform_key
+    return (key or "").split("-", 1)[0]
+
+
+def _appdata(ctx: SwapContext) -> Path:
+    return ctx.appdata or Path(ctx.env.get("APPDATA") or ctx.home / "AppData" / "Roaming")
+
+
+def _local_appdata(ctx: SwapContext) -> Path:
+    return ctx.local_appdata or Path(ctx.env.get("LOCALAPPDATA") or ctx.home / "AppData" / "Local")
+
+
+def _xdg_data(ctx: SwapContext) -> Path:
+    return Path(ctx.env.get("XDG_DATA_HOME") or ctx.home / ".local" / "share")
+
+
+def install_root(ctx: SwapContext) -> Path:
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return _xdg_data(ctx) / "clover-desktop" / "app"
+    if os_ == "windows":
+        return _local_appdata(ctx) / "Programs" / "Clover Desktop"
+    return ctx.home / "Applications" / "Clover.app"
+
+
+def app_executable(ctx: SwapContext, root: Optional[Path] = None) -> Path:
+    root = root or install_root(ctx)
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return root / "clover-desktop"
+    if os_ == "windows":
+        return root / "Clover.exe"
+    return root / "Contents" / "MacOS" / "Clover"
+
+
+def user_data_dir(ctx: SwapContext) -> Path:
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return Path(ctx.env.get("XDG_CONFIG_HOME") or ctx.home / ".config") / USER_DATA_DIRNAME
+    if os_ == "windows":
+        return _appdata(ctx) / USER_DATA_DIRNAME
+    return ctx.home / "Library" / "Application Support" / USER_DATA_DIRNAME
+
+
+def state_dir(ctx: SwapContext) -> Path:
+    return ctx.clover_home / "desktop"
+
+
+def receipt_path(ctx: SwapContext) -> Path:
+    return state_dir(ctx) / "swap-receipt.json"
+
+
+def read_receipt(ctx: SwapContext) -> Optional[dict]:
+    try:
+        return json.loads(receipt_path(ctx).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def public_key_b64_default() -> Optional[str]:
+    p = Path(__file__).resolve().parent.parent / "packaging" / "desktop-release-public-key.txt"
+    try:
+        return p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+# ── credentials ────────────────────────────────────────────────────────────
+
+def _quiet_env(env: dict) -> dict:
+    e = dict(env)
+    e.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_ASKPASS="", SSH_ASKPASS="")
+    return e
+
+
+def git_credential_token(env: Optional[dict] = None) -> Optional[str]:
+    """Token from the credential git already uses for github.com, no prompts.
+
+    HTTPS installs: the OS helper (osxkeychain / manager / store) answers.
+    SSH installs have no token in git; ``gh auth token`` is tried next.
+    """
+    env = _quiet_env(env or dict(os.environ))
+    try:
+        r = subprocess.run(
+            ["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True, text=True, timeout=20, env=env,
+            stdin=None,
+        )
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                if line.startswith("password=") and line[9:].strip():
+                    return line[9:].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            r = subprocess.run([gh, "auth", "token", "-h", "github.com"], capture_output=True,
+                               text=True, timeout=20, env=env, stdin=subprocess.DEVNULL)
+            tok = r.stdout.strip()
+            if r.returncode == 0 and tok:
+                return tok
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+# ── download ───────────────────────────────────────────────────────────────
+
+class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """GitHub asset downloads redirect to a signed storage URL; never forward
+    our token to another host (it would leak, and the storage rejects it)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            new.headers.pop("Authorization", None)
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_StripAuthOnRedirect)
+
+
+def _get(url: str, token: str, *, accept: str, dest: Optional[Path] = None, limit: int = 0) -> bytes:
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": accept,
+        "User-Agent": "clover-update",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with _OPENER.open(req, timeout=60) as resp:
+        if dest is None:
+            return resp.read()
+        h = hashlib.sha256()
+        n = 0
+        with open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                n += len(chunk)
+                if limit and n > limit:
+                    raise ValueError("package larger than the manifest says")
+                h.update(chunk)
+                f.write(chunk)
+        return h.hexdigest().encode()
+
+
+def _release(ctx: SwapContext, token: str) -> dict:
+    base = f"{ctx.api_base}/repos/{ctx.repo}/releases"
+    if not ctx.release_tag:
+        return json.loads(_get(f"{base}/latest", token, accept="application/vnd.github+json"))
+    # Drafts/prereleases (release candidates) are not "latest"; list and match.
+    for rel in json.loads(_get(f"{base}?per_page=50", token, accept="application/vnd.github+json")):
+        if rel.get("tag_name") == ctx.release_tag:
+            return rel
+    raise LookupError(f"release {ctx.release_tag} not found")
+
+
+def verify_manifest(manifest: bytes, sig_b64: bytes, public_key_b64: str) -> dict:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    key = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64.strip()))
+    try:
+        key.verify(base64.b64decode(sig_b64.strip()), manifest)
+    except InvalidSignature as exc:
+        raise ValueError("manifest signature does not match") from exc
+    data = json.loads(manifest.decode("utf-8"))
+    if data.get("schema") != 1:
+        raise ValueError("unknown manifest schema")
+    if data.get("appId") != APP_ID:
+        raise ValueError("manifest is for another app")
+    if data.get("environment") != ENVIRONMENT:
+        raise ValueError("manifest environment mismatch")
+    return data
+
+
+# ── old app identifiers (exact, per OS) ────────────────────────────────────
+
+def _bundle_id(app: Path) -> Optional[str]:
+    try:
+        return plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier")
+    except Exception:
+        return None
+
+
+def _is_old_linux_launcher(path: Path, install_dir: Path) -> bool:
+    """clover.desktop written by linux_desktop_entry.py: Exec runs `clover desktop`
+    (or the old build inside the install dir) and StartupWMClass=Clover."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    execs = [l[5:].strip() for l in text.splitlines() if l.startswith("Exec=")]
+    if "StartupWMClass=Clover" not in text or not execs:
+        return False
+    ex = execs[0]
+    return ex.endswith("clover desktop") or str(install_dir / "apps" / "desktop") in ex
+
+
+def _windows_lnk_target(path: Path) -> Optional[str]:
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($args[0]);"
+          "[Console]::Out.Write($s.TargetPath)")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps, str(path)],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        return r.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def old_app_identifiers(
+    platform_key: str,
+    *,
+    home: Path,
+    install_dir: Path,
+    xdg_data: Optional[Path] = None,
+    system_applications: Path = Path("/Applications"),
+    appdata: Optional[Path] = None,
+    lnk_target: Callable[[Path], Optional[str]] = _windows_lnk_target,
+    exclude: Optional[Path] = None,
+) -> List[OldItem]:
+    """Everything the old desktop app left, matched by exact identifier.
+
+    Source of truth: RECON.md §6 (core main 5a52b0f6). Never pattern-matched
+    by name alone; app data dirs are deliberately NOT listed (kept on disk).
+    """
+    out: List[OldItem] = []
+    os_ = _os(platform_key)
+    release = install_dir / "apps" / "desktop" / "release"
+    if release.is_dir():
+        out.append(OldItem("old-build:apps/desktop/release", release))
+    if os_ == "linux":
+        entry = (xdg_data or home / ".local" / "share") / "applications" / OLD_LINUX_LAUNCHER
+        if entry.is_file() and _is_old_linux_launcher(entry, install_dir):
+            out.append(OldItem(f"linux-launcher:{OLD_LINUX_LAUNCHER}", entry))
+    elif os_ == "macos":
+        for folder in (system_applications, home / "Applications"):
+            for name in ("Clover.app", "Clover Fork.app"):
+                app = folder / name
+                if exclude is not None and app == exclude:
+                    continue
+                bid = _bundle_id(app) if app.is_dir() else None
+                if bid == OLD_APP_ID:
+                    out.append(OldItem(f"mac-app:{OLD_APP_ID}:{app}", app))
+                elif bid == APP_ID and name == "Clover Fork.app":
+                    # The earlier fork build ("Clover Fork", 0.1.x) shares our id.
+                    out.append(OldItem(f"mac-app:{APP_ID}-fork:{app}", app))
+    elif os_ == "windows":
+        appdata = appdata or home / "AppData" / "Roaming"
+        old_root = str(release).lower().replace("/", "\\")
+        for lnk in (appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Clover.lnk",
+                    home / "Desktop" / "Clover.lnk"):
+            if not lnk.is_file():
+                continue
+            target = (lnk_target(lnk) or "").lower().replace("/", "\\")
+            if target.startswith(old_root) and target.endswith("clover.exe"):
+                out.append(OldItem(f"windows-shortcut:{lnk.name}:{lnk.parent.name}", lnk))
+    return out
+
+
+# ── processes ──────────────────────────────────────────────────────────────
+
+def _run(ctx: SwapContext, args: list, **kw):
+    if ctx.command_log is not None:
+        ctx.command_log.append(list(args))
+    return subprocess.run(args, **kw)
+
+
+def stop_processes_under(root: Path) -> None:
+    """Quit any running copy of the NEW app (exact exe path under root)."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    root_s = str(root.resolve()) + os.sep
+    victims = []
+    for p in psutil.process_iter(["exe"]):
+        exe = p.info.get("exe") or ""
+        if exe.startswith(root_s):
+            victims.append(p)
+    for p in victims:
+        try:
+            p.terminate()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(victims, timeout=10)
+    for p in victims:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+
+
+def stop_launched(procs: list) -> None:
+    for p in procs:
+        try:
+            p.terminate()
+            p.wait(timeout=10)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    procs.clear()
+
+
+def _graphical_env(ctx: SwapContext) -> Optional[dict]:
+    env = dict(ctx.env)
+    if _os(ctx) != "linux" or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return env
+    # /update from the gateway runs as a systemd user service; the session
+    # exports its display variables into the user manager.
+    try:
+        r = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True,
+                           text=True, timeout=10, stdin=subprocess.DEVNULL)
+        for line in r.stdout.splitlines():
+            k, _, v = line.partition("=")
+            if k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                     "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"):
+                env.setdefault(k, v)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return env if (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) else None
+
+
+def _host_answers(port: int) -> bool:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/hello", data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=3):
+            return True
+    except urllib.error.HTTPError:
+        return True  # 401 without a token still proves the host is up
+    except Exception:
+        return False
+
+
+def _window_shown_since(ctx: SwapContext, since: float) -> bool:
+    ud = user_data_dir(ctx)
+    try:
+        data = json.loads((ud / "last-launch.json").read_text(encoding="utf-8"))
+        at = _dt.datetime.fromisoformat(str(data.get("at")).replace("Z", "+00:00")).timestamp()
+        if data.get("windowShown") and at >= since - 2:
+            return True
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        return (ud / "window-size.json").stat().st_mtime >= since - 2
+    except OSError:
+        return False
+
+
+def launch_and_confirm(ctx: SwapContext, exe: Path) -> tuple[bool, str]:
+    env = _graphical_env(ctx)
+    if env is None:
+        return False, "no-display"
+    started = time.time()
+    kw: dict = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=env, cwd=str(exe.parent))
+    if sys.platform == "win32":
+        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    args = [str(exe)]
+    if (sys.platform.startswith("linux") and env.get("INVOCATION_ID")
+            and shutil.which("systemd-run")):
+        # Started from a systemd service (chat /update runs inside the gateway
+        # unit): give the app its own scope so a gateway restart can't kill it.
+        args = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                f"--unit=clover-desktop-{int(started)}", *args]
+    if ctx.command_log is not None:
+        ctx.command_log.append(args)
+    proc = subprocess.Popen(args, **kw)
+    if ctx.on_launch:
+        ctx.on_launch(proc)
+    host = window = False
+    deadline = started + ctx.confirm_timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return False, f"exited with code {proc.returncode}"
+        host = host or _host_answers(ctx.host_port)
+        window = window or _window_shown_since(ctx, started)
+        if host and window and time.time() - started >= ctx.min_alive:
+            return True, "up"
+        time.sleep(0.25)
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    return False, f"not confirmed (host={host}, window={window})"
+
+
+# ── unpack / launchers ─────────────────────────────────────────────────────
+
+def _unpack(ctx: SwapContext, archive: Path, staging: Path) -> Path:
+    os_ = _os(ctx)
+    if os_ == "linux":
+        with tarfile.open(archive) as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(staging, filter="tar")
+            else:  # pragma: no cover - py<3.12
+                for m in tf.getmembers():
+                    if m.name.startswith("/") or ".." in Path(m.name).parts:
+                        raise ValueError("unsafe path in package")
+                tf.extractall(staging)
+        top = staging / "clover-desktop"
+    elif os_ == "macos":
+        # ditto keeps the bundle's symlinks, modes and ad-hoc signature.
+        _run(ctx, ["/usr/bin/ditto", "-x", "-k", str(archive), str(staging)], check=True,
+             stdin=subprocess.DEVNULL, capture_output=True)
+        top = staging / "Clover.app"
+    else:
+        with zipfile.ZipFile(archive) as zf:
+            for n in zf.namelist():
+                if n.startswith(("/", "\\")) or ".." in Path(n).parts:
+                    raise ValueError("unsafe path in package")
+            zf.extractall(staging)
+        top = staging / "Clover"
+    if not top.is_dir():
+        raise ValueError("package layout does not match the contract")
+    return top
+
+
+def _write_linux_launcher(ctx: SwapContext, root: Path) -> Path:
+    apps = _xdg_data(ctx) / "applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    path = apps / LINUX_LAUNCHER
+    icon = root / "resources" / "clover.png"
+    path.write_text(
+        "[Desktop Entry]\nType=Application\nName=Clover\nComment=Your Clover agent\n"
+        f"Exec={app_executable(ctx, root)} %U\nIcon={icon}\nTerminal=false\n"
+        "Categories=Utility;\nStartupWMClass=Clover\n"
+        "MimeType=x-scheme-handler/codync;\n",
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o644)
+    return path
+
+
+def _write_windows_shortcuts(ctx: SwapContext, root: Path, places: List[Path]) -> List[Path]:
+    exe = app_executable(ctx, root)
+    ps = ("$sh=New-Object -ComObject WScript.Shell;"
+          "foreach($l in $args[2..($args.Count-1)]){"
+          "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $l)|Out-Null;"
+          "$s=$sh.CreateShortcut($l);$s.TargetPath=$args[0];$s.WorkingDirectory=$args[1];"
+          "$s.IconLocation=\"$($args[0]),0\";$s.Save()}")
+    _run(ctx, ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps, str(exe), str(root),
+               *map(str, places)], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    return places
+
+
+def _write_launchers(ctx: SwapContext, root: Path, removed: List[dict]) -> List[str]:
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return [str(_write_linux_launcher(ctx, root))]
+    if os_ == "windows":
+        start = _appdata(ctx) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Clover.lnk"
+        places = {start} | {Path(r["path"]) for r in removed if r["id"].startswith("windows-shortcut:")}
+        return [str(p) for p in _write_windows_shortcuts(ctx, root, sorted(places))]
+    return []  # macOS: the .app in ~/Applications is the launcher
+
+
+# ── swap ───────────────────────────────────────────────────────────────────
+
+def _now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _move(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dst)
+    except OSError:
+        shutil.move(str(src), str(dst))
+
+
+def _rm(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def swap_desktop(ctx: SwapContext) -> SwapResult:
+    if not ctx.platform_key:
+        return SwapResult("kept_old", MSG_NOT_SHIPPED, "unsupported platform")
+    token = (ctx.token_provider or git_credential_token)()
+    if not token:
+        return SwapResult("kept_old", MSG_NO_CREDENTIAL)
+    pub = ctx.public_key_b64 or public_key_b64_default()
+    if not pub:
+        return SwapResult("kept_old", MSG_VERIFY, "public key missing from core")
+
+    try:
+        rel = _release(ctx, token)
+        assets = {a["name"]: a for a in rel.get("assets", [])}
+        man_b = _get(assets["desktop-manifest.json"]["url"], token, accept="application/octet-stream")
+        sig_b = _get(assets["desktop-manifest.json.sig"]["url"], token, accept="application/octet-stream")
+    except Exception as exc:
+        return SwapResult("kept_old", MSG_DOWNLOAD, f"manifest: {exc}")
+    try:
+        manifest = verify_manifest(man_b, sig_b, pub)
+    except Exception as exc:
+        return SwapResult("kept_old", MSG_VERIFY, str(exc))
+    entry = (manifest.get("assets") or {}).get(ctx.platform_key)
+    if not entry:
+        return SwapResult("kept_old", MSG_NOT_SHIPPED, "no asset for this OS")
+    version = str(manifest["version"])
+    if manifest.get("hostPort"):
+        ctx.host_port = ctx.host_port if ctx.host_port != HOST_PORT else int(manifest["hostPort"])
+
+    root = install_root(ctx)
+    receipt = read_receipt(ctx)
+    if receipt and receipt.get("version") == version and app_executable(ctx, root).exists():
+        return SwapResult("up_to_date", MSG_UP_TO_DATE)
+
+    work = root.parent
+    work.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".clover-desktop-", dir=work))
+    try:
+        archive = tmp / entry["name"]
+        try:
+            asset = assets[entry["name"]]
+            digest = _get(asset["url"], token, accept="application/octet-stream", dest=archive,
+                          limit=int(entry["size"]))
+        except Exception as exc:
+            return SwapResult("kept_old", MSG_DOWNLOAD, f"package: {exc}")
+        if archive.stat().st_size != int(entry["size"]) or digest.decode() != entry["sha256"].lower():
+            return SwapResult("kept_old", MSG_VERIFY, "sha256/size mismatch")
+        try:
+            top = _unpack(ctx, archive, tmp / "x")
+        except Exception as exc:
+            return SwapResult("kept_old", MSG_VERIFY, f"unpack: {exc}")
+        return _install_confirm_remove(ctx, top, root, version, entry)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: str, entry: dict) -> SwapResult:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = state_dir(ctx) / "backup" / stamp
+    previous = None  # an earlier new-app install being upgraded
+    displaced = None  # an OLD app sitting at our install path (macOS ~/Applications/Clover.app)
+
+    if root.exists():
+        stop_processes_under(root)
+        if _os(ctx) == "macos" and _bundle_id(root) == OLD_APP_ID:
+            displaced = backup / "displaced" / root.name
+            _move(root, displaced)
+        else:
+            previous = backup / "previous" / root.name
+            _move(root, previous)
+    _move(top, root)
+
+    def undo_install() -> None:
+        _rm(root)
+        if previous is not None and previous.exists():
+            _move(previous, root)
+        if displaced is not None and displaced.exists():
+            _move(displaced, root)
+
+    exe = app_executable(ctx, root)
+    if not exe.exists():
+        undo_install()
+        return SwapResult("kept_old", MSG_VERIFY, "executable missing")
+    ok, why = launch_and_confirm(ctx, exe)
+    if not ok:
+        stop_processes_under(root)
+        undo_install()
+        msg = MSG_NO_DISPLAY if why == "no-display" else MSG_START
+        return SwapResult("kept_old", msg, why)
+
+    # Confirmed: now and only now retire the old app, by exact identifiers.
+    removed: List[dict] = []
+    if displaced is not None:
+        removed.append({"id": f"mac-app:{OLD_APP_ID}:{root}", "path": str(root), "backup": str(displaced)})
+    errors: List[str] = []
+    for item in old_app_identifiers(
+        ctx.platform_key, home=ctx.home, install_dir=ctx.install_dir, xdg_data=_xdg_data(ctx),
+        system_applications=ctx.system_applications, appdata=_appdata(ctx), exclude=root,
+    ):
+        dst = backup / "removed" / item.id.replace(":", "_").replace("/", "_").replace("\\", "_")
+        try:
+            _move(item.path, dst)
+            removed.append({"id": item.id, "path": str(item.path), "backup": str(dst)})
+        except OSError as exc:
+            errors.append(f"{item.path}: {exc}")
+
+    launchers = _write_launchers(ctx, root, removed)
+
+    reclaimed: List[str] = []
+    nm = ctx.install_dir / "apps" / "desktop" / "node_modules"
+    if nm.is_dir():
+        shutil.rmtree(nm, ignore_errors=True)
+        reclaimed.append(str(nm))
+
+    rec = {
+        "schema": 1,
+        "version": version,
+        "appId": APP_ID,
+        "platform": ctx.platform_key,
+        "root": str(root),
+        "exec": str(exe),
+        "sha256": entry["sha256"],
+        "launchers": launchers,
+        "removed": removed,
+        "previous": str(previous) if previous else None,
+        "reclaimed": reclaimed,
+        "errors": errors,
+        "at": _now(),
+    }
+    state_dir(ctx).mkdir(parents=True, exist_ok=True)
+    tmp_rec = receipt_path(ctx).with_suffix(".tmp")
+    tmp_rec.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+    os.replace(tmp_rec, receipt_path(ctx))
+    return SwapResult("installed", MSG_DONE, "; ".join(errors))
+
+
+def rollback(ctx: SwapContext) -> SwapResult:
+    rec = read_receipt(ctx)
+    if not rec:
+        return SwapResult("nothing_to_roll_back", "There is no desktop app change to undo.")
+    root = Path(rec["root"])
+    stop_processes_under(root) if root.exists() else None
+    _rm(root)
+    for l in rec.get("launchers", []):
+        _rm(Path(l))
+    if rec.get("previous") and Path(rec["previous"]).exists():
+        _move(Path(rec["previous"]), root)
+    missing = []
+    for r in rec.get("removed", []):
+        b, p = Path(r["backup"]), Path(r["path"])
+        if b.exists():
+            _move(b, p)
+        else:
+            missing.append(r["path"])
+    os.replace(receipt_path(ctx), receipt_path(ctx).with_name(f"swap-receipt.rolled-back-{int(time.time())}.json"))
+    if missing:
+        return SwapResult("rolled_back", "The previous desktop app is back, but some parts could not be restored.",
+                          ", ".join(missing))
+    return SwapResult("rolled_back", "The previous desktop app is back.")
+
+
+def context_from_install(project_root: Path, *, clover_home: Optional[Path] = None,
+                         release_tag: Optional[str] = None) -> SwapContext:
+    if clover_home is None:
+        from clover_constants import get_clover_home
+        clover_home = get_clover_home()
+    return SwapContext(
+        platform_key=detect_platform_key(),
+        home=Path.home(),
+        clover_home=Path(clover_home),
+        install_dir=Path(project_root),
+        release_tag=release_tag,
+    )

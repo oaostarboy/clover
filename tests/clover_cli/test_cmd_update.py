@@ -1193,6 +1193,7 @@ class TestNodeRuntimeNpmResolution:
             patch.object(hm, "_resolve_node_runtime_npm", return_value="npm.cmd"),
             patch.object(hm, "_desktop_build_needed", return_value=True),
             patch.object(hm, "_run_logged_subprocess", return_value=build_ok) as desktop_build,
+            patch.object(update_cmd, "_swap_to_prebuilt_desktop", return_value=True) as swap,
         ):
             had_desktop_app_before_update = update_cmd._desktop_app_present(desktop_dir)
             assert not update_cmd._desktop_app_present(desktop_dir)
@@ -1202,11 +1203,9 @@ class TestNodeRuntimeNpmResolution:
             )
 
         assert packaged.call_count == 2
-        desktop_build.assert_called_once_with(
-            [hm.sys.executable, "-m", "clover_cli.main", "desktop", "--build-only"],
-            cwd=PROJECT_ROOT,
-            env=ANY,
-        )
+        # The prebuilt app replaces the on-machine Electron compile.
+        swap.assert_called_once_with()
+        desktop_build.assert_not_called()
 
     def test_git_failure_zip_fallback_rebuilds_missing_desktop(self, tmp_path, monkeypatch):
         """The Windows ZIP fallback keeps Desktop intact when replacing ``apps/``.
@@ -1259,6 +1258,10 @@ class TestNodeRuntimeNpmResolution:
         monkeypatch.setattr(hm, "_resolve_node_runtime_npm", lambda: "npm.cmd")
         monkeypatch.setattr(hm, "_desktop_build_needed", lambda *_args, **_kwargs: True)
         monkeypatch.setattr(hm, "_run_logged_subprocess", rebuild_desktop)
+        monkeypatch.setattr(
+            update_cmd, "_swap_to_prebuilt_desktop",
+            lambda: desktop_builds.append(not packaged_exe.exists()) or True,
+        )
         monkeypatch.setattr(hm, "_clear_bytecode_cache", lambda *_args: 0)
         monkeypatch.setattr(hm, "_record_bytecode_fingerprint", lambda: None)
         monkeypatch.setattr(hm, "_refresh_bootstrap_cache_scripts", lambda _branch: None)

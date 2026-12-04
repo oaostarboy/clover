@@ -1,0 +1,408 @@
+"""Behaviour contract for the prebuilt desktop swap (clover update → new app).
+
+Every test runs against a fake release server on 127.0.0.1 and fake packages,
+inside temp dirs. Run broad only via scripts/run_contained_tests.sh, which
+makes the real home read-only; test_containment_* proves that first.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.server
+import io
+import json
+import os
+import plistlib
+import socket
+import sys
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from clover_cli import desktop_swap as ds
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX fake packages")
+
+ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+
+VERSION = "2.1.16-rc.1"
+REPO = "oaostarboy/clover"
+TOKEN = "tok-123"
+
+
+# ── containment ────────────────────────────────────────────────────────────
+
+def test_containment_real_home_is_read_only():
+    real = os.environ.get("REAL_HOME")
+    if not real:
+        pytest.skip("not running under scripts/run_contained_tests.sh")
+    assert Path.home() != Path(real)
+    with pytest.raises(OSError):
+        (Path(real) / ".clover" / "contained-write-probe").write_text("x")
+    assert not (Path(real) / ".clover" / "contained-write-probe").exists()
+
+
+# ── fixtures ───────────────────────────────────────────────────────────────
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+GOOD_APP = r"""#!/bin/sh
+if [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi
+ud="${{XDG_CONFIG_HOME:-$HOME/.config}}/Codync"
+mkdir -p "$ud"
+exec python3 - "$ud" <<'PY'
+import http.server, json, os, sys, time, datetime
+ud = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.send_response(401); self.end_headers()
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", int(os.environ["CLOVER_TEST_HOST_PORT"])), H)
+json.dump({{"version": "{version}", "pid": os.getpid(), "windowShown": True,
+           "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}},
+          open(os.path.join(ud, "last-launch.json"), "w"))
+srv.serve_forever()
+PY
+"""
+
+DEAD_APP = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi
+exit 3
+"""
+
+
+def _tarball(script: str) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data, mode in [
+            ("clover-desktop/clover-desktop", script.encode(), 0o755),
+            ("clover-desktop/resources/clover.png", b"png", 0o644),
+        ]:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            ti.mode = mode
+            tf.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class Release:
+    """Fake GitHub release API serving a signed manifest + one package."""
+
+    def __init__(self, tmp: Path, *, app_script: str = GOOD_APP, version: str = VERSION):
+        self.key = ed25519.Ed25519PrivateKey.generate()
+        raw = self.key.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        self.public_b64 = base64.b64encode(raw).decode()
+        self.version = version
+        self.package = _tarball(app_script.format(version=version))
+        self.asset_name = f"clover-desktop-{version}-linux-x64.tar.gz"
+        self.manifest_obj = {
+            "schema": 1,
+            "version": version,
+            "appId": "ca.cloverai.desktop",
+            "environment": "main",
+            "hostPort": 19222,
+            "assets": {
+                "linux-x64": {
+                    "name": self.asset_name,
+                    "sha256": hashlib.sha256(self.package).hexdigest(),
+                    "size": len(self.package),
+                    "exec": "clover-desktop/clover-desktop",
+                }
+            },
+        }
+        self.resign()
+        self.requests: list[tuple[str, str | None]] = []
+        self.port = _free_port()
+        rel = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization")
+                rel.requests.append((self.path, auth))
+                if auth != f"Bearer {TOKEN}":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if self.path == f"/repos/{REPO}/releases/latest":
+                    names = {
+                        1: "desktop-manifest.json",
+                        2: "desktop-manifest.json.sig",
+                        3: rel.asset_name,
+                    }
+                    body = json.dumps({
+                        "tag_name": f"v{rel.version}",
+                        "assets": [
+                            {"id": i, "name": n,
+                             "url": f"http://127.0.0.1:{rel.port}/repos/{REPO}/releases/assets/{i}"}
+                            for i, n in names.items()
+                        ],
+                    }).encode()
+                elif self.path.startswith(f"/repos/{REPO}/releases/assets/"):
+                    i = int(self.path.rsplit("/", 1)[1])
+                    body = {1: rel.manifest, 2: rel.sig, 3: rel.package}[i]
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def resign(self):
+        self.manifest = json.dumps(self.manifest_obj, indent=2).encode()
+        self.sig = base64.b64encode(self.key.sign(self.manifest)) + b"\n"
+
+    def close(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    monkeypatch.setenv("DISPLAY", ":99")  # fake apps need no real display
+    monkeypatch.delenv("INVOCATION_ID", raising=False)  # not under systemd here
+    host_port = _free_port()
+    monkeypatch.setenv("CLOVER_TEST_HOST_PORT", str(host_port))
+    clover_home = home / ".clover"
+    install_dir = clover_home / "clover-c1"
+    (install_dir / "apps" / "desktop").mkdir(parents=True)
+    rel = Release(tmp_path)
+    launched: list = []
+
+    def make_ctx(release=rel, token=TOKEN, **kw):
+        base = dict(
+            platform_key="linux-x64",
+            home=home,
+            clover_home=clover_home,
+            install_dir=install_dir,
+            api_base=f"http://127.0.0.1:{release.port}",
+            repo=REPO,
+            public_key_b64=release.public_b64,
+            token_provider=lambda: token,
+            host_port=host_port,
+            confirm_timeout=15.0,
+            min_alive=1.0,
+            on_launch=launched.append,
+        )
+        base.update(kw)
+        return ds.SwapContext(**base)
+
+    yield type("E", (), dict(home=home, clover_home=clover_home, install_dir=install_dir,
+                             rel=rel, ctx=make_ctx, launched=launched, tmp=tmp_path))
+    ds.stop_launched(launched)
+    rel.close()
+
+
+def _old_linux_app(e):
+    rel_dir = e.install_dir / "apps" / "desktop" / "release" / "linux-unpacked"
+    rel_dir.mkdir(parents=True)
+    (rel_dir / "clover").write_text("#!/bin/sh\n")
+    nm = e.install_dir / "apps" / "desktop" / "node_modules"
+    nm.mkdir()
+    (nm / "x").write_text("x")
+    entry = e.home / ".local" / "share" / "applications" / "clover.desktop"
+    entry.parent.mkdir(parents=True)
+    entry.write_text(
+        "[Desktop Entry]\nType=Application\nName=Clover\nExec=clover desktop\n"
+        "StartupWMClass=Clover\n"
+    )
+    old_data = e.home / ".config" / "Clover"
+    old_data.mkdir()
+    (old_data / "settings.json").write_text("{}")
+    return rel_dir, nm, entry, old_data
+
+
+def _new_root(e):
+    return e.home / ".local" / "share" / "clover-desktop" / "app"
+
+
+# ── cases ──────────────────────────────────────────────────────────────────
+
+def test_fresh_install_launches_and_writes_receipt(env):
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "installed", r.message
+    root = _new_root(env)
+    assert (root / "clover-desktop").is_file()
+    entry = env.home / ".local/share/applications/ca.cloverai.desktop.desktop"
+    text = entry.read_text()
+    assert f"Exec={root / 'clover-desktop'} %U" in text
+    assert "StartupWMClass=Clover" in text
+    receipt = json.loads((env.clover_home / "desktop" / "swap-receipt.json").read_text())
+    assert receipt["version"] == VERSION
+    assert receipt["removed"] == []
+
+
+def test_upgrade_removes_old_app_only_after_confirm(env):
+    rel_dir, nm, entry, old_data = _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "installed", r.message
+    assert not rel_dir.exists() and not entry.exists() and not nm.exists()
+    # Old data left on disk; source tree and CLOVER_HOME untouched.
+    assert (old_data / "settings.json").exists()
+    assert (env.install_dir / "apps" / "desktop").is_dir()
+    receipt = json.loads((env.clover_home / "desktop" / "swap-receipt.json").read_text())
+    kinds = {x["id"] for x in receipt["removed"]}
+    assert kinds == {"linux-launcher:clover.desktop", "old-build:apps/desktop/release"}
+    for x in receipt["removed"]:
+        assert Path(x["backup"]).exists()
+    assert receipt["reclaimed"] == [str(nm)]
+
+
+def test_new_app_fails_to_start_keeps_old(env):
+    bad = Release(env.tmp, app_script=DEAD_APP)
+    try:
+        rel_dir, nm, entry, _ = _old_linux_app(env)
+        r = ds.swap_desktop(env.ctx(release=bad))
+        assert r.status == "kept_old"
+        assert r.message.count(".") <= 2 and "\n" not in r.message
+        assert rel_dir.exists() and entry.exists() and nm.exists()
+        assert not _new_root(env).exists()
+        assert not (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").exists()
+    finally:
+        bad.close()
+
+
+def test_no_credential_keeps_old(env):
+    rel_dir, _, entry, _ = _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx(token=None))
+    assert r.status == "kept_old"
+    assert "\n" not in r.message
+    assert rel_dir.exists() and entry.exists()
+    assert env.rel.requests == []  # never hit the server unauthenticated
+
+
+def test_corrupted_package_refused(env):
+    rel_dir, _, entry, _ = _old_linux_app(env)
+    env.rel.package = env.rel.package[:-10] + b"0123456789"
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old" and rel_dir.exists() and entry.exists()
+    assert not _new_root(env).exists()
+
+
+def test_bad_signature_refused(env):
+    rel_dir, _, _, _ = _old_linux_app(env)
+    other = ed25519.Ed25519PrivateKey.generate()
+    env.rel.sig = base64.b64encode(other.sign(env.rel.manifest))
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old" and rel_dir.exists()
+
+
+def test_wrong_environment_refused(env):
+    env.rel.manifest_obj["environment"] = "dev"
+    env.rel.resign()
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old"
+
+
+def test_missing_os_asset_keeps_old(env):
+    env.rel.manifest_obj["assets"].pop("linux-x64")
+    env.rel.resign()
+    _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old"
+
+
+def test_run_twice_is_noop(env):
+    _old_linux_app(env)
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    n = len(env.rel.requests)
+    receipt = (env.clover_home / "desktop" / "swap-receipt.json").read_text()
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "up_to_date"
+    assert (env.clover_home / "desktop" / "swap-receipt.json").read_text() == receipt
+    # only the manifest is fetched, never the package again
+    assert not any(p.endswith("/assets/3") for p, _ in env.rel.requests[n:])
+
+
+def test_rollback_restores_old_app(env):
+    rel_dir, nm, entry, _ = _old_linux_app(env)
+    entry_text = entry.read_text()
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    ds.stop_launched(env.launched)
+    r = ds.rollback(env.ctx())
+    assert r.status == "rolled_back", r.message
+    assert (rel_dir / "clover").exists()
+    assert entry.read_text() == entry_text
+    assert not _new_root(env).exists()
+    assert not (env.home / ".local/share/applications/ca.cloverai.desktop.desktop").exists()
+    assert ds.rollback(env.ctx()).status == "nothing_to_roll_back"
+
+
+def test_unrelated_launcher_with_same_name_is_not_removed(env):
+    entry = env.home / ".local/share/applications/clover.desktop"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("[Desktop Entry]\nName=Clover Something Else\nExec=/opt/other/clover\n")
+    assert ds.swap_desktop(env.ctx()).status == "installed"
+    assert entry.exists()
+
+
+def test_swap_never_touches_gateway_or_clover_home(env):
+    (env.clover_home / "config.yaml").write_text("model: x\n")
+    (env.clover_home / "gateway.pid").write_text("1")
+    calls: list = []
+    r = ds.swap_desktop(env.ctx(command_log=calls))
+    assert r.status == "installed"
+    assert (env.clover_home / "config.yaml").read_text() == "model: x\n"
+    assert (env.clover_home / "gateway.pid").read_text() == "1"
+    assert not any("gateway" in " ".join(map(str, c)) for c in calls)
+    touched = {p.name for p in env.clover_home.iterdir()}
+    assert touched == {"config.yaml", "gateway.pid", "clover-c1", "desktop"}
+
+
+# ── other OS identifier rules (pure, no launch) ────────────────────────────
+
+def test_macos_old_app_matched_by_bundle_id(tmp_path):
+    def app(p, bid):
+        (p / "Contents").mkdir(parents=True)
+        (p / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bid}))
+        return p
+    sys_apps = tmp_path / "Applications"
+    home = tmp_path / "home"
+    old = app(sys_apps / "Clover.app", "com.cloverc1.clover")
+    fork = app(sys_apps / "Clover Fork.app", "ca.cloverai.desktop")
+    other = app(home / "Applications" / "Clover.app", "com.example.notclover")
+    found = ds.old_app_identifiers("macos-universal", home=home, install_dir=tmp_path / "i",
+                                   system_applications=sys_apps)
+    paths = {f.path for f in found}
+    assert old in paths and fork in paths and other not in paths
+
+
+def test_windows_old_shortcuts_matched_by_target(tmp_path):
+    home = tmp_path / "home"
+    install_dir = tmp_path / "AppData/Local/clover/clover-c1"
+    appdata = home / "AppData/Roaming"
+    start = appdata / "Microsoft/Windows/Start Menu/Programs/Clover.lnk"
+    desk = home / "Desktop/Clover.lnk"
+    for p in (start, desk):
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"lnk")
+    old_exe = install_dir / "apps/desktop/release/win-unpacked/Clover.exe"
+    targets = {start: str(old_exe), desk: r"C:\Somewhere\Else.exe"}
+    found = ds.old_app_identifiers("windows-x64", home=home, install_dir=install_dir,
+                                   appdata=appdata, lnk_target=lambda p: targets[p])
+    paths = {f.path for f in found}
+    assert start in paths and desk not in paths
