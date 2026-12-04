@@ -246,10 +246,10 @@ def git_credential_token(env: Optional[dict] = None) -> Optional[str]:
             ["git", "credential", "fill"],
             input="protocol=https\nhost=github.com\n\n",
             capture_output=True, text=True, timeout=20, env=env,
-            stdin=None,
         )
         if r.returncode == 0:
-            for line in r.stdout.splitlines():
+            # A helper that answers nothing means "not signed in", never a crash.
+            for line in (r.stdout or "").splitlines():
                 if line.startswith("password=") and line[9:].strip():
                     return line[9:].strip()
     except (OSError, subprocess.SubprocessError):
@@ -259,7 +259,7 @@ def git_credential_token(env: Optional[dict] = None) -> Optional[str]:
         try:
             r = subprocess.run([gh, "auth", "token", "-h", "github.com"], capture_output=True,
                                text=True, timeout=20, env=env, stdin=subprocess.DEVNULL)
-            tok = r.stdout.strip()
+            tok = (r.stdout or "").strip()
             if r.returncode == 0 and tok:
                 return tok
         except (OSError, subprocess.SubprocessError):
@@ -375,14 +375,24 @@ def _powershell(script: str, env_extra: dict, **kw) -> subprocess.CompletedProce
                           creationflags=flags, **kw)
 
 
-def _windows_lnk_target(path: Path) -> Optional[str]:
+def _windows_lnk_target(path: Path, attempts: int = 3) -> Optional[str]:
+    """Target of a .lnk. A PowerShell/COM start-up during a busy update can
+    time out or answer empty (Windows 11 VM, 2026-12-04: the Start-menu
+    shortcut read as "not ours" mid-update, then read fine in 0.3 s), so an
+    empty or failed read is retried before it counts as "no target"."""
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CLOVER_LNK);"
           "[Console]::Out.Write($s.TargetPath)")
-    try:
-        r = _powershell(ps, {"CLOVER_LNK": str(path)}, capture_output=True, text=True, timeout=30)
-        return r.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        return None
+    for i in range(attempts):
+        try:
+            r = _powershell(ps, {"CLOVER_LNK": str(path)}, capture_output=True, text=True, timeout=30)
+            out = (r.stdout or "").strip()
+            if out:
+                return out
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if i + 1 < attempts:
+            time.sleep(1.0)
+    return None
 
 
 def old_app_identifiers(
@@ -738,15 +748,38 @@ def _write_windows_shortcuts(ctx: SwapContext, root: Path, exe: Path, places: Li
     return places
 
 
+def launcher_places(ctx: SwapContext, removed: List[dict]) -> List[Path]:
+    """Every launcher file the swap is about to write (and may overwrite)."""
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return [_xdg_data(ctx) / "applications" / LINUX_LAUNCHER]
+    if os_ == "windows":
+        start = _appdata(ctx) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Clover.lnk"
+        places = {start} | {Path(r["path"]) for r in removed if r["id"].startswith("windows-shortcut:")}
+        return sorted(places)
+    return []  # macOS: the .app in ~/Applications is the launcher
+
+
+def backup_launchers(places: List[Path], backup: Path) -> List[dict]:
+    """Copy every launcher that exists before it is overwritten, recognised as
+    the old app's or not, so rollback puts back exactly what was there."""
+    saved: List[dict] = []
+    for i, p in enumerate(places):
+        if p.is_file():
+            dst = backup / "launchers" / f"{i}-{p.name}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            saved.append({"path": str(p), "backup": str(dst)})
+    return saved
+
+
 def _write_launchers(ctx: SwapContext, root: Path, removed: List[dict], exe: Path) -> List[str]:
     os_ = _os(ctx)
     if os_ == "linux":
         return [str(_write_linux_launcher(ctx, root, exe))]
     if os_ == "windows":
-        start = _appdata(ctx) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Clover.lnk"
-        places = {start} | {Path(r["path"]) for r in removed if r["id"].startswith("windows-shortcut:")}
-        return [str(p) for p in _write_windows_shortcuts(ctx, root, exe, sorted(places))]
-    return []  # macOS: the .app in ~/Applications is the launcher
+        return [str(p) for p in _write_windows_shortcuts(ctx, root, exe, launcher_places(ctx, removed))]
+    return []
 
 
 # ── swap ───────────────────────────────────────────────────────────────────
@@ -901,6 +934,11 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     # From here on nothing may abort before the receipt is written: the old
     # app is already moved aside, and the receipt is what rollback reads.
     launchers: List[str] = []
+    replaced: List[dict] = []
+    try:
+        replaced = backup_launchers(launcher_places(ctx, removed), backup)
+    except Exception as exc:
+        errors.append(f"launcher backup: {exc}")
     try:
         launchers = _write_launchers(ctx, root, removed, exe)
     except Exception as exc:  # a shortcut that can't be written must not strand the swap
@@ -921,6 +959,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         "exec": str(exe),
         "sha256": entry["sha256"],
         "launchers": launchers,
+        "replaced_launchers": replaced,
         "removed": removed,
         "previous": str(previous) if previous else None,
         "reclaimed": reclaimed,
@@ -945,9 +984,18 @@ def rollback(ctx: SwapContext) -> SwapResult:
     _rm(root)
     for l in rec.get("launchers", []):
         _rm(Path(l))
+    missing = []
+    # Launchers that existed before the swap (ours or not) go back exactly;
+    # ones the swap created new stay deleted.
+    for r in rec.get("replaced_launchers", []):
+        b, p = Path(r["backup"]), Path(r["path"])
+        if b.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(b, p)
+        else:
+            missing.append(r["path"])
     if rec.get("previous") and Path(rec["previous"]).exists():
         _move(Path(rec["previous"]), root)
-    missing = []
     for r in rec.get("removed", []):
         b, p = Path(r["backup"]), Path(r["path"])
         if b.exists():
