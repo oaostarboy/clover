@@ -187,7 +187,11 @@ async def test_full_dispatch_rejects_lease_timeout_without_running_goal_hook(
         "sess-dedup", owner_key="holder-key", generation=1, timeout=1
     )
     assert holder is not None
-    monkeypatch.setenv("CLOVER_AGENT_TIMEOUT", "5")
+    # The agent inactivity timeout (3600s) is 60x the hang guard below, so a
+    # reply inside the guard can only come from the lease's own 0.02s clock.
+    # (Previously agent=5s vs a 1s outer wait_for: a loaded CI runner spent
+    # >1s on dispatch setup alone and the test raced its own guard.)
+    monkeypatch.setenv("CLOVER_AGENT_TIMEOUT", "3600")
     monkeypatch.setenv("CLOVER_TURN_LEASE_TIMEOUT", "0.02")
 
     runner.session_store.load_transcript.side_effect = AssertionError(
@@ -200,7 +204,7 @@ async def test_full_dispatch_rejects_lease_timeout_without_running_goal_hook(
     runner._post_turn_goal_continuation = AsyncMock()
 
     try:
-        response = await asyncio.wait_for(runner._handle_message(_event()), timeout=1)
+        response = await asyncio.wait_for(runner._handle_message(_event()), timeout=60)
     finally:
         assert runner._turn_leases.release(holder) is True
 
