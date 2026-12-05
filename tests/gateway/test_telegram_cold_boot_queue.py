@@ -2,9 +2,9 @@
 
 Contract: a cold boot preserves Telegram's server-side pending updates unless
 ``extra.drop_pending_on_cold_boot`` is true; a watcher reconnect always
-preserves them. Clover's default is the opposite of Hermes's: friends message
+preserves them. Clover's default keeps the backlog: friends message
 bots while Ant's box reboots or updates, so losing that backlog is worse than
-a duplicate. Ported from Hermes's tests/gateway/test_telegram_cold_boot_queue.py,
+a duplicate.
 adapted to Clover's inlined ``connect()`` (no separate ``_start_polling_mode``/
 ``_start_webhook_mode`` helpers) via the extracted ``_cold_boot_drop_pending``.
 """

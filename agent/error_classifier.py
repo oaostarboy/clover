@@ -173,7 +173,6 @@ _XAI_SPENDING_LIMIT_ERROR_CODE = "personal-team-blocked:spending-limit"
 # reject the SDK User-Agent. Matched only on 403 (see ``_classify_by_status``); a bare
 # "access denied" or "forbidden" stays auth because providers word real permission
 # errors that way too.
-# Adapted from NousResearch/hermes-agent 6f6ed01355 (MIT).
 _UPSTREAM_BLOCKED_PATTERNS = (
     "your request was blocked", "request blocked", "sorry, you have been blocked",
     "enable javascript and cookies to continue", "cdn-cgi/challenge-platform", "cf-browser-verification",
@@ -183,7 +182,6 @@ _UPSTREAM_BLOCKED_PATTERNS = (
 # Structured error codes some gateways put on a 403 that mean "the upstream is down,
 # retry later" — not a credential refusal. Routed to the transient-overload path so
 # the retry budget applies and no credential is benched.
-# Adapted from NousResearch/hermes-agent 1213109474 (MIT).
 _403_TRANSIENT_CODES = frozenset({"upstream_unavailable"})
 
 # Structured provider codes that mean the account cannot serve paid traffic
@@ -610,7 +608,6 @@ _PROVIDER_POLICY_BLOCKED_PATTERNS = [
 # Upstream account ban relayed by an aggregator, often as HTTP 200 + an SSE error
 # event (no status): permanent for this account, so never the transient retry
 # ladder.  Matched status-agnostically.
-# Adapted from NousResearch/hermes-agent 2c948e6aa2 (MIT)
 _ACCOUNT_POLICY_BLOCK_PATTERNS = [
     "blocked for a previous policy violation",
 ]
@@ -2166,7 +2163,6 @@ def _status_code_from_body(body: Any) -> Optional[int]:
     object inside an HTTP-200 SSE stream, leaving the SDK to raise a
     status-less ``APIError`` whose ``body`` carries the status.  Only int codes
     count; string codes stay symbolic (see ``_extract_error_code``).
-    Adapted from NousResearch/hermes-agent 0a661b7c94 + 763646c30d (MIT).
     """
     if not isinstance(body, dict):
         return None

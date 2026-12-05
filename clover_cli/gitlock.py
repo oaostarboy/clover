@@ -126,7 +126,7 @@ def _git_dir(root: Path) -> Path:
 def release_dead_index_lock(repo_root: Path) -> bool:
     """Drop a stale ``.git/index.lock`` once the git that took it is proven gone.
 
-    Adapted from NousResearch/hermes-agent a81d3408bc (MIT). A git killed while it held the
+    A git killed while it held the
     index lock (an update killed by the user, a probe killed by its own timeout) leaves it
     behind, and every later merge/stash/reset refuses with "File exists". The age floor in
     :func:`clear_stale_git_locks` keeps such a lock for 10 minutes, so the next ``clover

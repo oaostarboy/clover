@@ -84,7 +84,7 @@ _REDACT_ENABLED = os.getenv("CLOVER_REDACT_SECRETS", "true").lower() in {"1", "t
 # Known API key prefixes -- match the prefix + contiguous token chars
 _PREFIX_PATTERNS = [
     # Provider ``sk-`` keys may carry dot-delimited body segments (Alibaba ``sk-sp-…``); body ends on
-    # its last non-dot char. Adapted from upstream hermes-agent.
+    # its last non-dot char.
     r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}",
     r"ctx7sk-[A-Za-z0-9_-]{10,}",       # Context7 API keys
     r"ghp_[A-Za-z0-9]{10,}",            # GitHub PAT (classic)
@@ -96,7 +96,7 @@ _PREFIX_PATTERNS = [
     r"xapp-\d+-[A-Za-z0-9-]{10,}",      # Slack app-Level token
     r"xox[baprs]-[A-Za-z0-9-]{10,}",    # Slack bot/app/user tokens
     r"AIza[A-Za-z0-9_-]{30,}",          # Google API keys
-    r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret (upstream hermes-agent)
+    r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret
     r"ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}",  # Google OAuth access token
     r"AQ\.[A-Za-z0-9_-]{40,}",           # Google Gemini authorization keys
     r"1//0[A-Za-z0-9_-]{20,}",          # Google OAuth refresh token
@@ -424,7 +424,7 @@ _URL_BARE_TOKEN_RE = re.compile(
 # Teams "Workflows" webhooks (the Power Automate replacement for Office 365 connectors) are
 # logic.azure.com / api.powerplatform.com trigger URLs whose only secret is the ``sig`` query
 # parameter; Slack workflow triggers live under hooks.slack.com/triggers/.
-# Hermes stores one as ``incoming_webhook_url`` for Teams delivery and ships Slack and Discord
+# Clover stores one as ``incoming_webhook_url`` for Teams delivery and ships Slack and Discord
 # adapters, so these land in config dumps, tool output and logs. Telegram's is already covered
 # by _TELEGRAM_RE, which masks the bot token inside its API URL. ``http://`` is matched too: a
 # mistyped scheme still carries the same secret in the path. Slack Workflow Builder URLs carry a
@@ -1076,7 +1076,7 @@ _SHELL_RC_BASENAMES = frozenset({
 def _is_secret_file_arg(arg: str) -> bool:
     """Credential-store basename (``.netrc``, ``.pgpass``, ``.npmrc``, ...) anywhere, or
     ``credentials`` / ``config`` only directly under ``.aws`` (bare names are too generic).
-    Adapted from upstream hermes-agent (05348a30)."""
+    """
     path = arg.strip("\"'").replace("\\", "/")
     if "$" in path.replace("${HOME}/", "").replace("$HOME/", "").replace("$CLOVER_HOME/", "").replace("${CLOVER_HOME}/", ""):
         return False

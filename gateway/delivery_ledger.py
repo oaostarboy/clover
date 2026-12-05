@@ -265,7 +265,7 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, marked as a possible duplicate. A no-op when the same reply was already
     ledgered since *since* (the turn start), and idempotent across boots that die before their
-    sweep. Ported from NousResearch/hermes-agent 360b9697ac (MIT)."""
+    sweep. """
     now = time.time()
     with _DB_LOCK, _transaction() as conn:
         conn.execute(

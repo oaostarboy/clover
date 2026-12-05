@@ -1,5 +1,5 @@
 """Loop-liveness dump carries the event-loop thread's own stack (faulthandler caps at 100 threads,
-newest first, dropping the loop thread). Adapted from upstream hermes-agent 70ea34a496 / c8008fb1b0."""
+newest first, dropping the loop thread). """
 from __future__ import annotations
 
 import asyncio

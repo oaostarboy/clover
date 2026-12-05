@@ -4,7 +4,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { readKey, writeKey } from '@/lib/storage'
 
 // First-run experience for the desktop app: ONE calm screen (name it, sign in
-// to an AI, optionally connect a phone, Start), like T3 Code's first launch, then a short tour on the real main screen that
+// to an AI, optionally connect a phone, Start), then a short tour on the real main screen that
 // ends with "You struck gold".
 //
 // State is renderer-local on purpose (it is purely this window's presentation):

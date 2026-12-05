@@ -1,6 +1,5 @@
 """Ownership proof for a git lock file: is the git that took it still alive?
 
-Adapted from NousResearch/hermes-agent a81d3408bc (MIT) -- hermes_cli/_early_recovery.py.
 
 A git killed while it held .git/index.lock leaves the file behind and every
 later merge/stash/reset refuses with "File exists". File age is the wrong test

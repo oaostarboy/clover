@@ -9051,7 +9051,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 adapter.platform, adapter
             ),
             # Held by reference so the rebuilt adapter still drops a replay of
-            # an inbound ID this one admitted (hermes-agent 43b8951beb, MIT).
+            # an inbound ID this one admitted.
             "inbound_dedup": inbound_dedup_caches(adapter),
         }
         logger.info(
@@ -14061,8 +14061,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         delivery, not a new answer; any other marked turn resumes once. An
         unmarked session finished its turn (the marker is held until the reply
         is ledgered), so nothing re-runs it. The old 120 s recency sweep
-        re-answered every recently active chat after a crash (ported from
-        NousResearch/hermes-agent 360b9697ac, MIT). Returns (resumed, ledgered).
+        re-answered every recently active chat after a crash. Returns (resumed, ledgered).
         """
         resumed = ledgered = 0
         try:
@@ -14090,8 +14089,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         ledgered left the marker set. The reply is recorded as owed (unowned,
         'attempting', sent at most once more) and its marker cleared, so the
         boot sweep delivers it instead of regenerating the turn. Without the
-        ledger such turns stay marked and resume as before. Ported from
-        NousResearch/hermes-agent 360b9697ac (MIT).
+        ledger such turns stay marked and resume as before.
         """
         from gateway.delivery_ledger import (
             compute_obligation_id,
@@ -20758,7 +20756,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 # A turn the adapter delivers hands its marker to that lifecycle,
                 # which clears it only once the reply is in the delivery ledger:
                 # clearing here first would leave a kill window with neither the
-                # marker nor a ledger row (ported from hermes-agent 360b9697ac, MIT).
+                # marker nor a ledger row .
                 self._forget_inbound_handoff(event)
                 if not getattr(event, "_turn_marker_handoff", False):
                     await self._clear_durable_active_turn(event)

@@ -1,5 +1,5 @@
 """/stop,/new,/reset cancel the adapter task only after the runner accepted it
-(event._interrupt_accepted). Adapted from upstream hermes-agent 90f17a3541."""
+(event._interrupt_accepted). """
 import asyncio
 
 import pytest

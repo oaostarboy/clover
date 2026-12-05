@@ -1,6 +1,6 @@
 """Profile-level session-storage health: one process-wide latch per state.db path.
 
-Adapted from NousResearch/hermes-agent bd945ec384 / f925b01791 (MIT), trimmed to
+Reduced to
 the latch itself.
 
 A structurally corrupt state.db used to look different on every surface: the

@@ -662,7 +662,7 @@ _POLLING_ERROR_TASK_STUCK_TIMEOUT = 300.0
 # heartbeats (90s each, so 360s), hands the adapter to the supervisor for a
 # rebuild. Sized past _POLLING_ERROR_TASK_STUCK_TIMEOUT, the bound on a slow
 # handler, so a long-running handler on a busy chat never trips it. Re-arms on
-# progress. Adapted from NousResearch/hermes-agent 3671e521f2, 1809f4fec3 (MIT).
+# progress.
 _INGRESS_DISPATCH_STALL_HEARTBEATS = 4
 # PTB handler group for the dispatch counter: ahead of update admission (-1).
 _DISPATCH_COUNT_GROUP = -2
@@ -875,7 +875,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # pending-update queue on a cold first boot (default False — friends
         # message bots while Ant's box reboots or updates, and Clover would
         # rather deliver a late message than silently drop it). Set
-        # extra.drop_pending_on_cold_boot: true for Hermes-style back-compat
+        # extra.drop_pending_on_cold_boot: true for back-compat
         # (always drop on cold boot). A watcher reconnect always preserves
         # the queue regardless of this setting.
         self._drop_pending_on_cold_boot: bool = self._coerce_bool_extra("drop_pending_on_cold_boot", False)
@@ -3628,7 +3628,6 @@ class TelegramAdapter(BasePlatformAdapter):
         adapter (an in-place restart keeps the wedged dispatcher); re-arms on
         progress.
 
-        Adapted from NousResearch/hermes-agent 3671e521f2, 1809f4fec3 (MIT).
         """
         if (
             self._webhook_mode

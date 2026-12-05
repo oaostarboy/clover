@@ -231,7 +231,7 @@ def _thread_name(ident: Optional[int]) -> Optional[str]:
 
 def _format_loop_thread_section(loop_thread_id: int) -> str:
     """The loop thread's stack: file, line, function, source line only (never frame locals).
-    Ported from upstream hermes-agent c8008fb1b0 / 70ea34a496."""
+    """
     try:
         frame = sys._current_frames().get(loop_thread_id)
         stack = ("".join(traceback.format_stack(frame)) if frame is not None

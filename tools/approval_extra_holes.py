@@ -2,8 +2,7 @@
 
 Closes four gaps: download-then-run, eval of decoded payloads, destructive
 verbs on Clover's own home, and rc-file/credential symlinks. Pure string
-analysis; nothing is ever executed. Ideas adapted from upstream hermes-agent
-@05348a30 (approval_fetch_exec, approval_hermes_store, a2a5d0778b, fbc65ec989).
+analysis; nothing is ever executed.
 """
 from __future__ import annotations
 

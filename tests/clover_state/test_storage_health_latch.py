@@ -1,6 +1,6 @@
 """One "state.db is corrupt" health state shared by every surface (C1.4 R03).
 
-Adapted from NousResearch/hermes-agent bd945ec384 (MIT).  A structurally damaged
+A structurally damaged
 state.db used to read as an empty session list, a 500, and green readiness.
 These tests damage a real file and drive the real code paths.
 """

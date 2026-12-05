@@ -32,7 +32,7 @@ HOW TO EDIT (by hand, at release time)
 
 ## 2.1.14 | Clover C2.1.14 | 2026-11-25
 
-- The desktop app is simpler, with the same layout and flow as T3 Code in Clover's own look. Harness your luck.
+- The desktop app is simpler, with a cleaner layout and flow in Clover's own look. Harness your luck.
 - Setup now fits on one screen: pick your AI, name your Clover, and you are in.
 - Connect your phone from Settings: press one button, scan the code, and see your phones in a list you can remove from.
 - Settings is calmer. Extra options are tucked under Advanced.

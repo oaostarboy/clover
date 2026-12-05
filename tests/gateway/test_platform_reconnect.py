@@ -364,7 +364,6 @@ class TestRuntimeDisconnectQueuing:
 
 
 class TestReconnectKeepsInboundDedup:
-    # Adapted from NousResearch/hermes-agent 43b8951beb (MIT).
     @pytest.mark.asyncio
     async def test_replayed_inbound_id_after_watcher_reconnect_is_dropped(self):
         """The watcher builds a NEW adapter; an inbound ID the old one already

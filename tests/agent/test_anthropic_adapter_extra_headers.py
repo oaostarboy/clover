@@ -1,6 +1,5 @@
 """Anthropic-messages clients honour ``custom_providers[].extra_headers``.
 
-Adapted from NousResearch/hermes-agent 6f6ed01355 (MIT).
 
 The OpenAI-wire clients apply the per-provider headers; ``build_anthropic_client``
 used to skip them, so a relay behind a WAF that rejects the SDK User-Agent kept

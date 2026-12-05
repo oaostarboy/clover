@@ -1,7 +1,6 @@
 """Safety net for platforms.telegram.extra.drop_pending_on_cold_boot=false.
 
-Preserving the Telegram backlog on cold boot (instead of Hermes's always-drop
-default) means a control command sitting in that backlog can now be
+Preserving the Telegram backlog on cold boot (instead of always dropping it) means a control command sitting in that backlog can now be
 *delivered* on the next boot where it previously would have been silently
 discarded. These tests prove that delivery does not turn into a restart loop
 for the three commands that matter: /restart, /update, /stop.

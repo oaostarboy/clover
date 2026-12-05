@@ -163,7 +163,7 @@ def _normalize_server_url(raw: str) -> str:
 
 def _safe_error(exc: BaseException) -> str:
     """Error text with ``?password=`` URL query credentials masked (httpx errors embed the URL).
-    Adapted from upstream hermes-agent plugins/platforms/bluebubbles/adapter.py (c1405617cd)."""
+    """
     from agent.redact import redact_sensitive_text
     return redact_sensitive_text(str(exc), force=True, redact_url_credentials=True) or type(exc).__name__
 

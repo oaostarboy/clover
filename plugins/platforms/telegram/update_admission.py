@@ -16,12 +16,8 @@ replay is processed rather than lost. Updates that build no event, and updates
 whose handler raised, are released by a final-group handler and never recorded
 as handled (nothing was lost or answered, so a redelivery is harmless).
 
-Adapted from NousResearch/hermes-agent plugins/platforms/telegram/update_admission.py
-(MIT), commits 992f569fc1 and a1838ea87a. The Hermes version subclasses PTB's
-Application to pin dispatch claims and flushes receipts from a background task.
-This port uses a plain group -1 handler with PTB's own ApplicationHandlerStop, and
-queues each receipt write to a background thread when the update's work is handed off. The receipt-file layout and 24h TTL are
-kept from Hermes.
+Clover uses a plain group -1 handler with PTB's own ApplicationHandlerStop, and
+queues each receipt write to a background thread when the update's work is handed off. The receipt-file layout has a 24h TTL.
 
 Durable receipts are EXPERIMENTAL and off by default
 (``platforms.telegram.extra.durable_update_receipts``). A receipt on disk can
@@ -197,8 +193,7 @@ def mark_failed(adapter, bot_id, update_id) -> None:
     """Mark the in-flight claim for ``update_id`` failed (a handler raised).
 
     A failed claim is never recorded as handled, in memory or on disk, so
-    Telegram's redelivery is admitted again. Same rule as Hermes
-    (f925b01791): ``process_error`` sets ``claim.failed`` and the release
+    Telegram's redelivery is admitted again. ``process_error`` sets ``claim.failed`` and the release
     records only ``accepted or (completed and not failed)``.
     """
     if bot_id is None or update_id is None:

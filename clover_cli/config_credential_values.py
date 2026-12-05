@@ -5,7 +5,7 @@ The agent only sees credentials through the redactor and display maskers
 those as the credential turns a working key into a dead string (401s).
 This is hardening at the write edge, not a security boundary.
 
-Adapted from upstream hermes-agent 05348a30 ``config_credential_values.py``
+``config_credential_values.py``
 (simplified: no scoped-env or stored-value password comparison).
 """
 

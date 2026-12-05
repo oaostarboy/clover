@@ -7,7 +7,6 @@ SQLite's unix VFS takes ``fcntl`` byte-range locks whose offsets encode the lock
 kind, and the kernel exports them with the owning pid, so the holder can be named
 at the moment the patience budget runs out.
 
-Adapted from NousResearch/hermes-agent 2182f51d7c / f925b01791 (MIT).
 Fails open everywhere: on macOS/Windows (no ``/proc/locks``) or on any read
 error nothing is logged beyond a debug line.
 """

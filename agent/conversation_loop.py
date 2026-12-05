@@ -1432,7 +1432,7 @@ def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
 
 
 # User-facing copy for a WAF/CDN 403 (``FailoverReason.upstream_blocked``).
-# Adapted from NousResearch/hermes-agent 6f6ed01355 (MIT). The credential never
+# The credential never
 # reached the provider, so this must NOT read as a key rejection.
 _UPSTREAM_BLOCKED_USER_MESSAGE = (
     "A firewall/CDN in front of {provider} blocked this request before it reached "

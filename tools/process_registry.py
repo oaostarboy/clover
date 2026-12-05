@@ -126,7 +126,6 @@ _WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
 # Reader final drain after a reconcile saw the direct child exit: the exited child's unread tail is
 # at most one pipe buffer (Linux pipe-max-size default 1 MiB), and the reader publishes within one
 # select interval plus that drain.
-# Adapted from NousResearch/hermes-agent 3507653690 (MIT)
 _FINAL_DRAIN_MAX_CHARS = 1 << 20
 _READER_FINAL_DRAIN_WAIT_SECONDS = 1.0
 
@@ -447,7 +446,6 @@ class ProcessSession:
     _completion_event: threading.Event = field(default_factory=threading.Event, repr=False)
     # Set when a _move_to_finished call moved the session out of _running; only that call
     # publishes the completion, so a duplicate finisher must not release waiters early.
-    # Adapted from NousResearch/hermes-agent e36a818033 (MIT)
     _finish_claimed: bool = field(default=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
@@ -474,7 +472,7 @@ class ProcessSession:
         """Append unless the session has exited. Decided under the lock a kill holds while it
         snapshots the output and sets ``exited``, so a chunk is either in the kill's receipt or
         dropped, never added after it.
-        Adapted from NousResearch/hermes-agent aa45d6c9fb (MIT)"""
+        """
         with self._lock:
             if self.exited:
                 return False
@@ -1678,7 +1676,6 @@ class ProcessRegistry:
                         # Once a reconcile asked us to finish, read only what is already
                         # buffered: the exited child's tail, never an orphaned grandchild's
                         # future writes.
-                        # Adapted from NousResearch/hermes-agent 3507653690 (MIT)
                         finish_requested = session._reader_finish_requested.is_set()
                         ready, _, _ = _select.select([fd], [], [], 0 if finish_requested else 0.2)
                     except (ValueError, OSError):
@@ -1908,7 +1905,7 @@ class ProcessRegistry:
         """Mark a reader-observed exit (a raced kill keeps its own code/reason) and finish.
         Under the session lock, like kill_process's commit: otherwise a kill can land between
         mark_exited's ``killed`` check and its writes and the reader overwrites it.
-        Adapted from NousResearch/hermes-agent e36a818033 (MIT)"""
+        """
         with session._lock:
             session.mark_exited(exit_code, reason, source)
         self._move_to_finished(session)
@@ -1921,7 +1918,6 @@ class ProcessRegistry:
         owner releases waiters, and only after its notice is queued, so a one-shot parent
         that wakes on completion cannot exit before the follow-up exists.
         Returns True when this call is the owner.
-        Adapted from NousResearch/hermes-agent e36a818033 (MIT)
         """
         with self._lock:
             was_running = self._running.pop(session.id, None) is not None
@@ -1984,7 +1980,7 @@ class ProcessRegistry:
         """A reconcile saw the direct child exit and set ``exited``, but the reader that owns
         the output is still on its final drain: the buffer is not the whole output yet, so
         nothing may consume it as the completion.
-        Adapted from NousResearch/hermes-agent e36a818033 (MIT)"""
+        """
         reader = session._reader_thread
         return (session._reader_finish_requested.is_set() and not session._completion_event.is_set()
                 and reader is not None and reader.is_alive())
@@ -2096,7 +2092,7 @@ class ProcessRegistry:
             # `_finished` too: `_move_to_finished` pops a session from `_running` and queues
             # its completion only after the checkpoint write. A parent whose turn ends in
             # that window would otherwise see nothing pending and exit without the
-            # follow-up turn. Adapted from NousResearch/hermes-agent e36a818033 (MIT)
+            # follow-up turn.
             pending = [
                 s
                 for store in (self._running, self._finished)
@@ -2423,7 +2419,6 @@ class ProcessRegistry:
             # here would race it (later bytes appended ahead of the chunk the reader
             # holds) and hand the caller a truncated snapshot, so ask it to finish
             # instead: it drains what is already buffered and publishes.
-            # Adapted from NousResearch/hermes-agent 3507653690 (MIT)
             session._reader_finish_requested.set()
             if session._completion_event.wait(_READER_FINAL_DRAIN_WAIT_SECONDS):
                 return

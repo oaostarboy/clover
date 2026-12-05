@@ -15,10 +15,10 @@ While a retry is pending the failure notice is suppressed (Cowork re-runs silent
 that reaches the model — success or not — resets the ladder. Disable with
 ``cron.retry_unreachable: false`` in config.yaml (Clover ships no key: on by default).
 
-Ported from Hermes's cron/unreachable_retry.py; adapted to Clover's cron/jobs.py, which has
+Clover's cron/jobs.py has
 no ``_instant_at_or_before``/``_seconds_after``/``_parse_aware`` siblings (small local
 helpers replace them). ``plan_retry``/``clear_state`` are called from inside
-``cron/jobs.py::_mark_job_run_locked`` — the same single locked save Hermes folds them
+``cron/jobs.py::_mark_job_run_locked`` — the same single locked save that folds them
 into — via the ``model_unreachable`` kwarg on ``mark_job_run``.
 """
 

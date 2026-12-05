@@ -132,7 +132,6 @@ def test_non_retryable_failure_error_is_summarized_not_raw_html():
 def test_waf_block_403_tells_user_the_cdn_blocked_it_not_the_key():
     """A WAF/CDN 403 is reported as a network/CDN block, with the key called fine.
 
-    Adapted from NousResearch/hermes-agent 6f6ed01355 (MIT).
     """
     agent = _make_agent()
     err = Exception("Error code: 403 - Your request was blocked.")

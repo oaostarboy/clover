@@ -116,7 +116,6 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
     The URL can come from the agent's own cronjob tool call and the body is fed back into the
     agent's prompt, so every hop (initial URL and each redirect target) passes the shared SSRF
     policy, and the connection itself goes through the connect-time-guarded client.
-    Adapted from NousResearch/hermes-agent cron/monitor.py (05348a30).
     """
     from urllib.parse import urljoin
 

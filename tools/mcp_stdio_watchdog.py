@@ -80,7 +80,7 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
     except (ProcessLookupError, OSError):
         return
     if pgid != proc.pid:
-        # Adapted from NousResearch/hermes-agent 956cd8dd3e (MIT): the child
+        # The child
         # shares our group, so killpg would signal this watchdog too. Direct
         # child only.
         try:

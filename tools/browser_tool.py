@@ -3258,7 +3258,7 @@ def _legacy_kill_process_tree(proc: "subprocess.Popen") -> None:
     except (ProcessLookupError, OSError):
         return
     if pgid != proc.pid:
-        # Adapted from NousResearch/hermes-agent 956cd8dd3e (MIT): the child shares
+        # The child shares
         # our group, so killpg would take Clover down with it. Kill the direct
         # child and its psutil-snapshotted descendants individually; a bare
         # proc.kill() would leave them holding the capture pipe open (#68915).
