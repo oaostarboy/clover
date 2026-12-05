@@ -660,6 +660,25 @@ def _new_data_dirs(ctx: SwapContext) -> List[Path]:
     return [host_data_dir(ctx), user_data_dir(ctx)]
 
 
+def _rmtree_writable(path: Path) -> None:
+    """rmtree that also removes read-only entries (git makes its object files
+    read-only, and Windows refuses to delete those): make the entry and its
+    folder writable, then retry once."""
+    import stat
+
+    def retry(func, p, _exc):
+        try:
+            os.chmod(os.path.dirname(p), stat.S_IRWXU)
+            os.chmod(p, stat.S_IRWXU if os.path.isdir(p) else stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:  # Python 3.11 (the Windows installs): same retry through onerror
+        shutil.rmtree(path, onerror=lambda f, p, e: retry(f, p, e[1]))
+
+
 def _all_written_since(path: Path, since: float) -> bool:
     """True when every entry under ``path`` was written at or after ``since``
     (i.e. it is all the failed launch's own output). Anything older, or
@@ -724,7 +743,7 @@ def undo_host_registration(ctx: SwapContext, root: Path, snap: dict) -> List[str
         if existed.get(str(data), True) or not data.is_dir() or data.is_symlink():
             continue  # it was there before the swap (or unknown): never touched
         if _all_written_since(data, snap.get("at", time.time())):
-            shutil.rmtree(data, ignore_errors=True)
+            _rmtree_writable(data)
             if data.exists():  # e.g. a file still locked on Windows: say so
                 kept.append(f"{data} could not be fully removed")
         else:

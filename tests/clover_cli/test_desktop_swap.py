@@ -14,6 +14,7 @@ import io
 import json
 import os
 import plistlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -1005,6 +1006,58 @@ def test_windows_failed_start_removes_the_host_data_the_failed_launch_created(en
     assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
     assert not data.exists()
     assert "CloverDesktopHost" not in run_key.values
+
+
+def test_windows_failed_start_removes_read_only_git_objects_too(env, monkeypatch):
+    """Win11 VM vm2 attempt 3: git leaves its object files read-only, and a plain
+    rmtree stops there on Windows, leaving ~/.clover-desktop/bots/.../.git behind.
+    Modelled on Linux with read-only folders (what blocks a delete here)."""
+    run_key = _FakeRunKey()
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    real = ctx
+
+    def mk():
+        c = real()
+        inner = c.on_launch
+
+        def on_launch(proc):
+            inner(proc)
+            obj = data / "bots/b1/workspace/.git/objects/8a"
+            obj.mkdir(parents=True)
+            (obj / "1e83").write_text("blob")
+            os.chmod(obj / "1e83", 0o444)
+            os.chmod(obj, 0o555)
+        c.on_launch = on_launch
+        return c
+    try:
+        r = ds.swap_desktop(mk())
+        assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+        assert not data.exists(), r.detail
+    finally:
+        for d, _, _ in os.walk(data):
+            os.chmod(d, 0o755)
+
+
+def test_read_only_tree_removal_works_on_the_python_3_11_path(tmp_path, monkeypatch):
+    """Windows installs run Python 3.11 (no rmtree onexc): cover that branch."""
+    monkeypatch.setattr(ds.sys, "version_info", (3, 11, 16))
+    real = shutil.rmtree
+
+    def no_onexc(path, ignore_errors=False, onerror=None, **kw):
+        assert "onexc" not in kw
+        return real(path, ignore_errors=ignore_errors, onerror=onerror)
+    monkeypatch.setattr(ds.shutil, "rmtree", no_onexc)
+    obj = tmp_path / "d/.git/objects/8a"
+    obj.mkdir(parents=True)
+    (obj / "x").write_text("blob")
+    os.chmod(obj / "x", 0o444)
+    os.chmod(obj, 0o555)
+    try:
+        ds._rmtree_writable(tmp_path / "d")
+        assert not (tmp_path / "d").exists()
+    finally:
+        if obj.exists():
+            os.chmod(obj, 0o755)
 
 
 def test_windows_failed_start_keeps_a_new_data_folder_holding_anything_older_than_the_launch(env, monkeypatch):
