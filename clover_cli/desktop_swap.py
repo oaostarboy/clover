@@ -47,10 +47,12 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 APP_ID = "ca.cloverai.clover"
-# "Clover Fork.app" on the maintainer's Mac carries this id: it is neither our
-# app nor the old one, and the update never moves, replaces or removes it.
+# "Clover Fork.app" on the maintainer's Mac carries this id: an earlier desktop
+# build, not our app. The update quits it and moves it to the backup (rollback
+# puts it back) so nothing old runs beside the new app.
 FOREIGN_APP_IDS = frozenset({"ca.cloverai.desktop"})
 OLD_APP_ID = "com.cloverc1.clover"
+RETIRED_APP_IDS = frozenset({OLD_APP_ID}) | FOREIGN_APP_IDS  # old desktop builds, macOS
 ENVIRONMENT = "main"
 HOST_PORT = 19222
 DEFAULT_REPO = "oaostarboy/clover"
@@ -444,15 +446,15 @@ def old_app_identifiers(
             out.append(OldItem(f"linux-launcher:{OLD_LINUX_LAUNCHER}", entry))
     elif os_ == "macos":
         for folder in (system_applications, home / "Applications"):
-            # Only Clover.app with the old bundle id. "Clover Fork.app" (an
-            # earlier build that only ever existed on the maintainer's Mac) is
-            # deliberately left alone: he removes it himself.
-            app = folder / "Clover.app"
-            if exclude is not None and app == exclude:
-                continue
-            bid = _bundle_id(app) if app.is_dir() else None
-            if bid == OLD_APP_ID:
-                out.append(OldItem(f"mac-app:{OLD_APP_ID}:{app}", app))
+            # Old builds, matched by bundle id (never by name alone): the old
+            # com.cloverc1.clover app and "Clover Fork.app" (ca.cloverai.desktop).
+            for name in ("Clover.app", "Clover Fork.app"):
+                app = folder / name
+                if exclude is not None and app == exclude:
+                    continue
+                bid = _bundle_id(app) if app.is_dir() else None
+                if bid in RETIRED_APP_IDS:
+                    out.append(OldItem(f"mac-app:{bid}:{app}", app))
     elif os_ == "windows":
         appdata = appdata or home / "AppData" / "Roaming"
         old_root = str(release).lower().replace("/", "\\")
@@ -1124,8 +1126,8 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
     if not ctx.platform_key:
         return SwapResult("kept_old", MSG_NOT_SHIPPED, "unsupported platform")
     root = install_root(ctx)
-    if _os(ctx) == "macos" and root.exists() and _bundle_id(root) not in (APP_ID, OLD_APP_ID):
-        # Someone else's app (e.g. Clover Fork.app) sits at our path: leave it alone.
+    if _os(ctx) == "macos" and root.exists() and _bundle_id(root) not in ({APP_ID} | RETIRED_APP_IDS):
+        # Someone else's app sits at our path: leave it alone.
         return SwapResult("kept_old", MSG_START, f"foreign app at install path ({_bundle_id(root)})")
     if ctx.api_base.rstrip("/") == DEFAULT_API or ctx.token_provider is not None:
         token = (ctx.token_provider or git_credential_token)()
@@ -1196,9 +1198,11 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     previous = None  # an earlier new-app install being upgraded
     displaced = None  # an OLD app sitting at our install path (macOS ~/Applications/Clover.app)
 
+    displaced_id = OLD_APP_ID
     if root.exists():
         stop_processes_under(root, ctx)
-        if _os(ctx) == "macos" and _bundle_id(root) == OLD_APP_ID:
+        displaced_id = _bundle_id(root) or OLD_APP_ID
+        if _os(ctx) == "macos" and _bundle_id(root) in RETIRED_APP_IDS:
             displaced = backup / "displaced" / root.name
             _move(root, displaced)
         else:
@@ -1274,10 +1278,10 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     for item in old_items:
         if item.path.is_dir():
             for pid, exe_left in stop_processes_under(item.path, ctx):
-                errors.append(f"old app still running: pid {pid} {exe_left}")
+                errors.append(f"old app {item.path} could not be quit: pid {pid} {exe_left}")
     removed: List[dict] = []
     if displaced is not None:
-        removed.append({"id": f"mac-app:{OLD_APP_ID}:{root}", "path": str(root), "backup": str(displaced)})
+        removed.append({"id": f"mac-app:{displaced_id}:{root}", "path": str(root), "backup": str(displaced)})
     for item in old_items:
         dst = backup / "removed" / item.id.replace(":", "_").replace("/", "_").replace("\\", "_")
         try:
@@ -1289,6 +1293,8 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
                 shutil.copy2(saved, dst)
             else:
                 _move(item.path, dst)
+                if os.path.lexists(item.path):
+                    raise OSError("old app is still in place after the move")
             removed.append({"id": item.id, "path": str(item.path), "backup": str(dst)})
         except (OSError, StopIteration) as exc:
             errors.append(f"{item.path}: {exc}")
@@ -1328,7 +1334,11 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     tmp_rec = receipt_path(ctx).with_suffix(".tmp")
     tmp_rec.write_text(json.dumps(rec, indent=2), encoding="utf-8")
     os.replace(tmp_rec, receipt_path(ctx))
-    return SwapResult("installed", MSG_DONE, "; ".join(errors))
+    left = [e for e in errors if e.startswith("old app ") or "still in place" in e]
+    msg = MSG_DONE
+    if left:
+        msg += " The old desktop app could not be fully removed: " + "; ".join(left)
+    return SwapResult("installed", msg, "; ".join(errors))
 
 
 def rollback(ctx: SwapContext) -> SwapResult:

@@ -477,29 +477,71 @@ def test_new_app_id_is_not_the_clover_fork_id():
     assert ds.HOST_LAUNCH_AGENT == "ca.cloverai.clover.host"
 
 
-def test_clover_fork_is_never_the_old_app_to_remove(tmp_path):
+def test_clover_fork_is_an_old_app_to_retire_but_never_ours(tmp_path):
     sys_apps = tmp_path / "Applications"
     home = tmp_path / "home"
     forks = [_mac_app(sys_apps / "Clover Fork.app", FORK_ID),
-             _mac_app(sys_apps / "Clover.app", FORK_ID),
-             _mac_app(home / "Applications" / "Clover.app", FORK_ID)]
+             _mac_app(home / "Applications" / "Clover Fork.app", FORK_ID)]
+    ours = _mac_app(sys_apps / "Clover.app", ds.APP_ID)
+    other = _mac_app(sys_apps / "Clover Other.app", "com.example.notclover")
     found = ds.old_app_identifiers("macos-universal", home=home, install_dir=tmp_path / "i",
                                    system_applications=sys_apps)
-    assert not ({f.path for f in found} & set(forks))
+    paths = {f.path for f in found}
+    assert set(forks) <= paths
+    assert ours not in paths and other not in paths
     for f in forks:
         assert not ds.is_our_app(f)
 
 
-def test_clover_fork_at_our_install_path_is_never_replaced(env, tmp_path):
+def _fork_env(env, tmp_path, monkeypatch):
+    """The swap fixture ships a Linux package, so the Mac old-app finder is
+    pointed at a real Clover Fork.app bundle to drive the real swap path."""
     sys_apps = tmp_path / "Applications"
-    fork_sys = _mac_app(sys_apps / "Clover Fork.app", FORK_ID)
-    fork_home = _mac_app(env.home / "Applications" / "Clover.app", FORK_ID)
-    before = (_snapshot(fork_sys), _snapshot(fork_home))
-    r = ds.swap_desktop(env.ctx(platform_key="macos-universal", system_applications=sys_apps))
-    assert r.status == "kept_old"
-    assert (_snapshot(fork_sys), _snapshot(fork_home)) == before
-    assert env.rel.requests == []  # nothing was even downloaded
-    assert not (env.clover_home / "desktop" / "backup").exists()
+    fork = _mac_app(sys_apps / "Clover Fork.app", FORK_ID)
+    (fork / "Contents" / "MacOS" / "helper").write_text("h")
+    real = ds.old_app_identifiers
+
+    def finder(*a, **k):
+        return [*real(*a, **k),
+                *real("macos-universal", home=env.home, install_dir=tmp_path / "i",
+                      system_applications=sys_apps)]
+    monkeypatch.setattr(ds, "old_app_identifiers", finder)
+    return sys_apps, fork
+
+
+def test_swap_quits_and_moves_clover_fork_and_rollback_restores_it(env, tmp_path, monkeypatch):
+    sys_apps, fork = _fork_env(env, tmp_path, monkeypatch)
+    before = _snapshot(fork)
+    alive = {5001: str(fork / "Contents" / "MacOS" / "Clover"),
+             5002: str(fork / "Contents" / "MacOS" / "helper"),
+             5999: "/Applications/Other.app/Contents/MacOS/Other"}
+    killed: list = []
+
+    def killer(pid, force):
+        killed.append(pid)
+        alive.pop(pid, None)
+
+    ctx = env.ctx(process_lister=lambda: list(alive.items()), process_killer=killer)
+    r = ds.swap_desktop(ctx)
+    assert r.status == "installed", (r.message, r.detail)
+    assert not fork.exists()
+    assert {5001, 5002} <= set(killed) and 5999 in alive and 5999 not in killed
+    rec = ds.read_receipt(ctx)
+    assert any(x["path"] == str(fork) for x in rec["removed"])
+    ds.stop_launched(env.launched)
+    rb = ds.rollback(ctx)
+    assert rb.status == "rolled_back"
+    assert _snapshot(fork) == before
+
+
+def test_old_app_that_cannot_be_quit_is_reported_with_its_path(env, tmp_path, monkeypatch):
+    sys_apps, fork = _fork_env(env, tmp_path, monkeypatch)
+    stuck = {5001: str(fork / "Contents" / "MacOS" / "Clover")}
+    ctx = env.ctx(process_lister=lambda: list(stuck.items()),
+                  process_killer=lambda pid, force: None, cleanup_timeout=1.0)
+    r = ds.swap_desktop(ctx)
+    assert str(fork) in r.detail and "could not be quit" in r.detail
+    assert str(fork) in r.message  # never a bare success
 
 
 # ── other OS identifier rules (pure, no launch) ────────────────────────────
@@ -518,7 +560,7 @@ def test_macos_old_app_matched_by_bundle_id(tmp_path):
                                    system_applications=sys_apps)
     paths = {f.path for f in found}
     assert old in paths and other not in paths
-    assert fork not in paths  # left for its owner to remove by hand
+    assert fork in paths  # old builds are retired too
 
 
 def test_windows_old_shortcuts_matched_by_target(tmp_path):
