@@ -3029,7 +3029,7 @@ def _sync_with_upstream_if_needed(
             return False
 
         print()
-        print("ℹ Your fork is not tracking the official Clover repository.")
+        print("ℹ Your copy of Clover is not tracking the official Clover repository.")
         print("  This means you may miss updates from clover-c1.")
         print()
 
@@ -3109,7 +3109,7 @@ def _sync_with_upstream_if_needed(
     # If origin/main has commits not on upstream, don't trample
     if origin_ahead > 0:
         print()
-        print(f"ℹ Your fork has {origin_ahead} commit(s) not on upstream.")
+        print(f"ℹ Your copy of Clover has {origin_ahead} commit(s) not on upstream.")
         print("  Skipping upstream sync to preserve your changes.")
         print("  If you want to merge upstream changes, run:")
         print("    git pull upstream main")
@@ -3117,12 +3117,12 @@ def _sync_with_upstream_if_needed(
 
     # If upstream is not ahead, fork is up to date
     if upstream_ahead == 0:
-        print("  ✓ Fork is up to date with upstream")
+        print("  ✓ Your copy of Clover is up to date with upstream")
         return True
 
     # origin/main is strictly behind upstream/main (can fast-forward)
     print()
-    print(f"→ Fork is {upstream_ahead} commit(s) behind upstream")
+    print(f"→ Your copy of Clover is {upstream_ahead} commit(s) behind upstream")
     print("→ Pulling from upstream...")
 
     try:
@@ -3141,14 +3141,14 @@ def _sync_with_upstream_if_needed(
     print("  ✓ Updated from upstream")
 
     # Try to sync fork back to origin
-    print("→ Syncing fork...")
+    print("→ Syncing your copy of Clover...")
     if _sync_fork_with_upstream(git_cmd, cwd):
-        print("  ✓ Fork synced with upstream")
+        print("  ✓ Your copy of Clover synced with upstream")
     else:
         print(
-            "  ℹ Got updates from upstream but couldn't push to fork (no write access?)"
+            "  ℹ Got updates from upstream but couldn't push to your copy of Clover (no write access?)"
         )
-        print("    Your local repo is updated, but your fork on GitHub may be behind.")
+        print("    Your local repo is updated, but your copy of Clover on GitHub may be behind.")
     return True
 
 def _invalidate_update_cache():
@@ -9000,7 +9000,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
     is_fork = _is_fork(origin_url)
 
     if is_fork:
-        print("⚠ Updating from fork:")
+        print("⚠ Updating from your own copy of Clover:")
         print(f"  {origin_url}")
         print()
 
@@ -9439,7 +9439,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
                     completion_message=(
                         "✓ Already up to date!"
                         if upstream_checked
-                        else "✓ Up to date with your fork (official repo not checked)."
+                        else "✓ Up to date with your copy of Clover (official repo not checked)."
                     ),
                 )
             if runtime_repaired is not None and not _m()._is_windows():
