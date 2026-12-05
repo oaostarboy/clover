@@ -7852,6 +7852,15 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         except Exception as exc:
             logger.debug("checkpoint auto-maintenance skipped: %s", exc)
 
+        # Old desktop-app backups (kept for ``clover desktop --rollback``) are
+        # deleted after updates.desktop_backup_days (default 7; 0 = keep).
+        try:
+            from clover_cli import desktop_swap as _desktop_swap
+
+            _desktop_swap.prune_desktop_backups_quietly()
+        except Exception as exc:
+            logger.debug("desktop backup cleanup skipped: %s", exc)
+
         # DM pairing store for code-based user authorization.
         # ``pairing_store`` stays as the global/default store for the
         # ``clover pairing`` CLI and any caller without a profile context.
