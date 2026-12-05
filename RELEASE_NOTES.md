@@ -16,7 +16,6 @@ HOW TO EDIT (by hand, at release time)
 -->
 
 ## 2.1.16 | Clover C2.1.16 | 2026-12-05
-<!-- draft -->
 
 - The desktop app has a fresh new look: a tall window with the same layout as your phone.
 - Meet your Clover: first-run setup learns your name and how you like to work.
