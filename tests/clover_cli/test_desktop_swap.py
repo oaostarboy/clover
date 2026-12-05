@@ -1330,3 +1330,36 @@ def test_stop_never_touches_a_process_outside_the_new_root(tmp_path, monkeypatch
     assert left == []
     assert {pid for pid, _ in procs.killed} == {2}
     assert 1 in procs.procs and 3 in procs.procs
+
+
+def test_upgrade_stops_the_old_app_still_running_from_its_folder(env):
+    """A successful update must not leave the old app (or its helper processes)
+    running: it would keep its tray icon and compete with the new app."""
+    rel_dir, nm, entry, old_data = _old_linux_app(env)
+    alive = {4101: str(rel_dir / "clover"), 4102: str(rel_dir / "resources" / "helper"),
+             4999: "/usr/bin/unrelated"}
+    killed: list = []
+
+    def killer(pid, force):
+        killed.append(pid)
+        alive.pop(pid, None)
+
+    r = ds.swap_desktop(env.ctx(process_lister=lambda: list(alive.items()), process_killer=killer))
+    assert r.status == "installed", r.message
+    assert {4101, 4102} <= set(killed)      # old app and its helper were stopped
+    assert 4999 in alive and 4999 not in killed  # never an unrelated process
+    assert not rel_dir.exists()
+
+
+def test_failed_start_does_not_stop_the_old_app(env):
+    bad = Release(env.tmp, app_script=DEAD_APP)
+    try:
+        rel_dir, nm, entry, old_data = _old_linux_app(env)
+        alive = {4101: str(rel_dir / "clover")}
+        killed: list = []
+        r = ds.swap_desktop(env.ctx(release=bad, process_lister=lambda: list(alive.items()),
+                                    process_killer=lambda pid, force: killed.append(pid)))
+        assert r.status == "kept_old"
+        assert 4101 not in killed and rel_dir.exists()
+    finally:
+        bad.close()

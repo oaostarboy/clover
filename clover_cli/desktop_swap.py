@@ -1268,6 +1268,13 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         return SwapResult("kept_old", msg, "; ".join([why, *kept]))
 
     # Confirmed: now and only now retire the old app, by exact identifiers.
+    # Quit whatever still runs from the old app's folder first (its window, tray
+    # icon and helper processes), or it keeps competing with the new app and
+    # holds its files open while they are moved.
+    for item in old_items:
+        if item.path.is_dir():
+            for pid, exe_left in stop_processes_under(item.path, ctx):
+                errors.append(f"old app still running: pid {pid} {exe_left}")
     removed: List[dict] = []
     if displaced is not None:
         removed.append({"id": f"mac-app:{OLD_APP_ID}:{root}", "path": str(root), "backup": str(displaced)})
