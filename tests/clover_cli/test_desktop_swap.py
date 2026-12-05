@@ -787,3 +787,118 @@ def test_rollback_unregisters_the_linux_service_only_when_it_points_into_the_app
     assert ["systemctl", "--user", "disable", "--now", "clover-desktop-host.service"] in log
     unit.write_text("[Service]\nExecStart=/opt/other/clover-host serve\n")
     assert ds.forget_registered_host(ctx, root) is False and unit.exists()
+
+
+# ── Windows Start-menu shortcut vs rollback (Windows 11 VM, rc2 W5, 3/3) ────
+# A .lnk is modelled as a text file holding its target; ctx.lnk_reader /
+# ctx.lnk_writer are the seam (no COM on Linux), like old_app_identifiers'
+# lnk_target.
+
+def _fake_lnk_read(p):
+    try:
+        return Path(p).read_text(encoding="utf-8") or None
+    except OSError:
+        return None
+
+
+def _fake_lnk_write(exe, places):
+    for p in places:
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
+        Path(p).write_text(str(exe), encoding="utf-8")
+
+
+def _win(env, monkeypatch, *, start_lnk=True, rewrite_on_launch=True):
+    """An old Windows install (release\\win-unpacked\\Clover.exe + Desktop and,
+    optionally, Start-menu Clover.lnk on it) and a ctx whose fake new app
+    rewrites the Start-menu shortcut to itself when it starts, as Electron's
+    toast shortcut does."""
+    roaming, local = env.tmp / "Roaming", env.tmp / "Local"
+    real_unpack = ds._unpack  # the fake app is a tarball with a runnable script
+    monkeypatch.setattr(ds, "_unpack", lambda c, a, st, top=None: real_unpack(
+        ds.SwapContext(**{**c.__dict__, "platform_key": "linux-x64"}), a, st, top))
+    env.rel.manifest_obj["assets"]["windows-x64"] = dict(env.rel.manifest_obj["assets"]["linux-x64"])
+    env.rel.resign()
+    old_exe = env.install_dir / "apps/desktop/release/win-unpacked/Clover.exe"
+    old_exe.parent.mkdir(parents=True)
+    old_exe.write_text("old")
+    start = roaming / "Microsoft/Windows/Start Menu/Programs/Clover.lnk"
+    desk = env.home / "Desktop/Clover.lnk"
+    for p in ([start, desk] if start_lnk else [desk]):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(old_exe), encoding="utf-8")
+    new_root = local / "Programs/Clover Desktop"
+
+    def on_launch(proc):
+        env.launched.append(proc)
+        if rewrite_on_launch:
+            _fake_lnk_write(new_root / "clover-desktop", [start])
+
+    e = dict(env.ctx().env)
+    e["XDG_CONFIG_HOME"] = str(roaming)  # fake app writes last-launch.json under %APPDATA%
+    ctx = lambda: env.ctx(platform_key="windows-x64", appdata=roaming, local_appdata=local, env=e,
+                          lnk_reader=_fake_lnk_read, lnk_writer=_fake_lnk_write, on_launch=on_launch,
+                          registry_reader=lambda n: None, registry_deleter=lambda n: None)
+    return ctx, old_exe, start, desk, new_root
+
+
+def test_windows_start_shortcut_rewritten_by_new_app_at_launch_is_old_again_after_rollback(env, monkeypatch):
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch)
+    r = ds.swap_desktop(ctx())
+    assert r.status == "installed", (r.message, r.detail)
+    rec = ds.read_receipt(ctx())
+    assert {x["path"] for x in rec["removed"] if x["id"].startswith("windows-shortcut:")} == {str(start), str(desk)}
+    ds.stop_launched(env.launched)
+    assert ds.rollback(ctx()).status == "rolled_back"
+    assert start.read_text() == str(old_exe) and desk.read_text() == str(old_exe)
+    assert old_exe.exists() and not new_root.exists()
+
+
+def test_windows_start_shortcut_rewritten_later_is_old_again_after_rollback(env, monkeypatch):
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch, rewrite_on_launch=False)
+    assert ds.swap_desktop(ctx()).status == "installed"
+    # ~27 s later (fresh-install timing) the app writes its toast shortcut again.
+    _fake_lnk_write(new_root / "clover-desktop", [start])
+    ds.stop_launched(env.launched)
+    assert ds.rollback(ctx()).status == "rolled_back"
+    assert start.read_text() == str(old_exe)
+
+
+def test_windows_rollback_never_leaves_a_shortcut_on_a_missing_app(env, monkeypatch):
+    """Even if the backup copy itself is already the new app's (old order),
+    rollback repairs the shortcut to the old exe it recorded."""
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch)
+    assert ds.swap_desktop(ctx()).status == "installed"
+    rec = ds.read_receipt(ctx())
+    for r in rec["replaced_launchers"]:
+        Path(r["backup"]).write_text(str(new_root / "clover-desktop"))
+    ds.stop_launched(env.launched)
+    ds.rollback(ctx())
+    for p in (start, desk):
+        assert not p.exists() or Path(p.read_text()).exists()
+    assert start.read_text() == str(old_exe)
+
+
+def test_windows_failed_start_changes_nothing_and_leaves_no_backups(env, monkeypatch):
+    env.rel.package = _tarball(DEAD_APP.format(version=VERSION))
+    for a in env.rel.manifest_obj["assets"].values():
+        a["sha256"] = hashlib.sha256(env.rel.package).hexdigest()
+        a["size"] = len(env.rel.package)
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch)
+    r = ds.swap_desktop(ctx())
+    assert r.status == "kept_old"
+    assert start.read_text() == str(old_exe) and desk.read_text() == str(old_exe)
+    assert old_exe.exists() and not new_root.exists()
+    assert ds.read_receipt(ctx()) is None
+    assert not (env.clover_home / "desktop/backup").exists() or not any(
+        (env.clover_home / "desktop/backup").rglob("*"))
+    assert ds.rollback(ctx()).status == "nothing_to_roll_back"
+
+
+def test_windows_no_start_shortcut_before_means_none_after_rollback(env, monkeypatch):
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch, start_lnk=False)
+    assert ds.swap_desktop(ctx()).status == "installed"
+    assert start.exists()
+    ds.stop_launched(env.launched)
+    assert ds.rollback(ctx()).status == "rolled_back"
+    assert not start.exists()
+    assert desk.read_text() == str(old_exe)

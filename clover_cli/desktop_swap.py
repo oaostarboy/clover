@@ -106,6 +106,10 @@ class SwapContext:
     registry_reader: Optional[Callable[[str], Optional[str]]] = None
     registry_deleter: Optional[Callable[[str], None]] = None
     desktop_app: bool = True  # config.yaml updates.desktop_app
+    # Windows .lnk seams (tests: no COM on Linux). reader(path) -> target;
+    # writer(exe, places) points each shortcut at exe.
+    lnk_reader: Optional[Callable[[Path], Optional[str]]] = None
+    lnk_writer: Optional[Callable[[Path, List[Path]], None]] = None
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -743,6 +747,9 @@ def _write_linux_launcher(ctx: SwapContext, root: Path, exe: Path) -> Path:
 
 
 def _write_windows_shortcuts(ctx: SwapContext, root: Path, exe: Path, places: List[Path]) -> List[Path]:
+    if ctx.lnk_writer is not None:
+        ctx.lnk_writer(exe, list(places))
+        return places
     ps = ("$sh=New-Object -ComObject WScript.Shell;"
           "foreach($l in ($env:CLOVER_LNKS -split '\\|')){"
           "New-Item -ItemType Directory -Force -Path (Split-Path -Parent $l)|Out-Null;"
@@ -779,6 +786,47 @@ def backup_launchers(places: List[Path], backup: Path) -> List[dict]:
             shutil.copy2(p, dst)
             saved.append({"path": str(p), "backup": str(dst)})
     return saved
+
+
+def _lnk_reader(ctx: SwapContext) -> Callable[[Path], Optional[str]]:
+    return ctx.lnk_reader or _windows_lnk_target
+
+
+def restore_launchers(places: List[Path], saved: List[dict]) -> None:
+    """Put each place back as it was when ``saved`` was taken: the saved
+    copy where one existed, nothing where none did."""
+    have = {r["path"]: Path(r["backup"]) for r in saved}
+    for p in places:
+        b = have.get(str(p))
+        if b is not None and b.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(b, p)
+        elif b is None:
+            _rm(p)
+
+
+def repair_windows_shortcuts(ctx: SwapContext, places: List[Path], old_targets: dict) -> List[str]:
+    """After rollback no shortcut may point at a missing app. The new
+    Electron app rewrites Start Menu\\Programs\\Clover.lnk to itself (its
+    toast shortcut) at launch and again later, so a restored copy can still
+    be the new app's: point it back at the target recorded before the swap
+    when that exists, else remove it."""
+    read = _lnk_reader(ctx)
+    fixed: List[str] = []
+    for p in places:
+        if not p.is_file():
+            continue
+        target = read(p) or ""
+        if target and Path(target).exists():
+            continue
+        old = old_targets.get(str(p))
+        if old and Path(old).exists():
+            _write_windows_shortcuts(ctx, Path(old).parent, Path(old), [p])
+            fixed.append(f"{p} -> {old}")
+        else:
+            _rm(p)
+            fixed.append(f"{p} removed")
+    return fixed
 
 
 def _write_launchers(ctx: SwapContext, root: Path, removed: List[dict], exe: Path) -> List[str]:
@@ -916,6 +964,33 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     if not exe.exists():
         undo_install()
         return SwapResult("kept_old", MSG_VERIFY, "executable missing")
+
+    # Identify the old app and copy every launcher the swap may replace BEFORE
+    # the new app starts: on Windows the new app rewrites the Start-menu
+    # Clover.lnk to itself within a second of launch (rc2 VM W5-16), so
+    # anything read afterwards is already the new app's.
+    old_items = old_app_identifiers(
+        ctx.platform_key, home=ctx.home, install_dir=ctx.install_dir, xdg_data=_xdg_data(ctx),
+        system_applications=ctx.system_applications, appdata=_appdata(ctx), exclude=root,
+        lnk_target=_lnk_reader(ctx),
+    )
+    shortcut_items = [{"id": i.id, "path": str(i.path)} for i in old_items if i.id.startswith("windows-shortcut:")]
+    places = launcher_places(ctx, shortcut_items)
+    old_targets: dict = {}
+    if _os(ctx) == "windows":
+        for p in places:
+            if p.is_file():
+                old_targets[str(p)] = _lnk_reader(ctx)(p)
+    errors: List[str] = []
+    replaced: List[dict] = []
+    try:
+        replaced = backup_launchers(places, backup)
+    except Exception as exc:
+        errors.append(f"launcher backup: {exc}")
+
+    def undo_launchers() -> None:
+        restore_launchers(places, replaced)
+        shutil.rmtree(backup, ignore_errors=True)
     # Moving the earlier install aside stopped its PC-side service; the app
     # only starts that service when it is not registered yet, so restart the
     # registered one (it points at the same stable path, now the new files).
@@ -924,6 +999,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     if not ok:
         stop_processes_under(root)
         undo_install()
+        undo_launchers()
         msg = MSG_NO_DISPLAY if why == "no-display" else MSG_START
         return SwapResult("kept_old", msg, why)
 
@@ -931,26 +1007,24 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     removed: List[dict] = []
     if displaced is not None:
         removed.append({"id": f"mac-app:{OLD_APP_ID}:{root}", "path": str(root), "backup": str(displaced)})
-    errors: List[str] = []
-    for item in old_app_identifiers(
-        ctx.platform_key, home=ctx.home, install_dir=ctx.install_dir, xdg_data=_xdg_data(ctx),
-        system_applications=ctx.system_applications, appdata=_appdata(ctx), exclude=root,
-    ):
+    for item in old_items:
         dst = backup / "removed" / item.id.replace(":", "_").replace("/", "_").replace("\\", "_")
         try:
-            _move(item.path, dst)
+            if item.id.startswith("windows-shortcut:"):
+                # Its pre-launch copy is the truth (the live file may already
+                # be the new app's); it is overwritten below anyway.
+                saved = next(Path(r["backup"]) for r in replaced if r["path"] == str(item.path))
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(saved, dst)
+            else:
+                _move(item.path, dst)
             removed.append({"id": item.id, "path": str(item.path), "backup": str(dst)})
-        except OSError as exc:
+        except (OSError, StopIteration) as exc:
             errors.append(f"{item.path}: {exc}")
 
     # From here on nothing may abort before the receipt is written: the old
     # app is already moved aside, and the receipt is what rollback reads.
     launchers: List[str] = []
-    replaced: List[dict] = []
-    try:
-        replaced = backup_launchers(launcher_places(ctx, removed), backup)
-    except Exception as exc:
-        errors.append(f"launcher backup: {exc}")
     try:
         launchers = _write_launchers(ctx, root, removed, exe)
     except Exception as exc:  # a shortcut that can't be written must not strand the swap
@@ -972,6 +1046,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         "sha256": entry["sha256"],
         "launchers": launchers,
         "replaced_launchers": replaced,
+        "launcher_targets": old_targets,
         "removed": removed,
         "previous": str(previous) if previous else None,
         "reclaimed": reclaimed,
@@ -1014,6 +1089,10 @@ def rollback(ctx: SwapContext) -> SwapResult:
             _move(b, p)
         else:
             missing.append(r["path"])
+    if _os(rec.get("platform") or ctx) == "windows":
+        lnks = {*rec.get("launchers", []), *(r["path"] for r in rec.get("replaced_launchers", [])),
+                *(r["path"] for r in rec.get("removed", []) if r["id"].startswith("windows-shortcut:"))}
+        repair_windows_shortcuts(ctx, sorted(Path(p) for p in lnks), rec.get("launcher_targets") or {})
     os.replace(receipt_path(ctx), receipt_path(ctx).with_name(f"swap-receipt.rolled-back-{int(time.time())}.json"))
     if missing:
         return SwapResult("rolled_back", "The previous desktop app is back, but some parts could not be restored.",
