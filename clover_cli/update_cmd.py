@@ -8566,6 +8566,14 @@ def _cmd_update_impl(args, gateway_mode: bool):
     print("☘ Updating Clover...")
     print()
 
+    # Housekeeping: delete old desktop-app backups past updates.desktop_backup_days.
+    try:
+        from clover_cli import desktop_swap as _desktop_swap
+
+        _desktop_swap.prune_desktop_backups_quietly(_m().PROJECT_ROOT)
+    except Exception as exc:  # never block an update on cleanup
+        logger.debug("desktop backup cleanup skipped: %s", exc)
+
     # A killed git (an earlier `clover update` interrupted mid-run, a probe
     # killed by its own timeout) leaves .git/index.lock behind and the next merge
     # dies on "File exists". Release it, once stale, as soon as no live git can own it

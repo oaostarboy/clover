@@ -45,6 +45,9 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
+import logging
+
+logger = logging.getLogger(__name__)
 
 APP_ID = "ca.cloverai.clover"
 # "Clover Fork.app" on the maintainer's Mac carries this id: an earlier desktop
@@ -122,6 +125,9 @@ class SwapContext:
     process_killer: Optional[Callable[[int, bool], None]] = None
     tree_remover: Optional[Callable[[Path], None]] = None
     cleanup_timeout: float = 30.0
+    # config.yaml updates.desktop_backup_days: old-app backups older than this
+    # many days are deleted; 0 keeps them forever.
+    desktop_backup_days: int = 7
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -1187,7 +1193,8 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
             top = _unpack(ctx, archive, tmp / "x", parts[0] if parts else None)
         except Exception as exc:
             return SwapResult("kept_old", MSG_VERIFY, f"unpack: {exc}")
-        return _install_confirm_remove(ctx, top, root, version, entry)
+        with _in_progress(ctx, "swap"):
+            return _install_confirm_remove(ctx, top, root, version, entry)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1345,6 +1352,14 @@ def rollback(ctx: SwapContext) -> SwapResult:
     rec = read_receipt(ctx)
     if not rec:
         return SwapResult("nothing_to_roll_back", "There is no desktop app change to undo.")
+    gone = _backup_removed_message(ctx, rec)
+    if gone:
+        return SwapResult("backup_removed", gone)
+    with _in_progress(ctx, "rollback"):
+        return _rollback(ctx, rec)
+
+
+def _rollback(ctx: SwapContext, rec: dict) -> SwapResult:
     root = Path(rec["root"])
     missing = []
     if root.exists():
@@ -1381,6 +1396,208 @@ def rollback(ctx: SwapContext) -> SwapResult:
         return SwapResult("rolled_back", "The previous desktop app is back, but some parts could not be restored.",
                           ", ".join(missing))
     return SwapResult("rolled_back", "The previous desktop app is back.")
+
+
+# ── old-app backup retention ───────────────────────────────────────────────
+
+IN_PROGRESS_NAME = "swap-in-progress"
+PRUNED_NAME = "backup-pruned.json"
+_STALE_IN_PROGRESS_SECONDS = 24 * 3600  # a crashed swap must not block pruning forever
+DEFAULT_BACKUP_DAYS = 7
+_STAMP_FORMAT = "%Y%m%d-%H%M%S"
+
+
+class _in_progress:
+    """Marks a swap or rollback as running so the prune leaves every backup alone."""
+
+    def __init__(self, ctx: SwapContext, what: str):
+        self.path = state_dir(ctx) / IN_PROGRESS_NAME
+        self.what = what
+
+    def __enter__(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps({"what": self.what, "pid": os.getpid(), "at": _now()}),
+                                 encoding="utf-8")
+        except OSError:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def desktop_backup_days(config: Optional[dict] = None) -> int:
+    """config.yaml ``updates.desktop_backup_days`` (default 7; 0 keeps backups forever)."""
+    if config is None:
+        try:
+            from clover_cli.config import load_config
+            config = load_config() or {}
+        except Exception:
+            config = {}
+    val = ((config or {}).get("updates") or {}).get("desktop_backup_days", DEFAULT_BACKUP_DAYS)
+    if isinstance(val, bool) or val is None:
+        return DEFAULT_BACKUP_DAYS
+    try:
+        days = int(float(str(val).strip()))
+    except (TypeError, ValueError):
+        return DEFAULT_BACKUP_DAYS
+    return days if days >= 0 else DEFAULT_BACKUP_DAYS
+
+
+@dataclass
+class PruneResult:
+    removed: List[Path] = field(default_factory=list)
+    failed: List[Path] = field(default_factory=list)
+    skipped_reason: str = ""
+
+
+def _backup_root(ctx: SwapContext) -> Path:
+    return state_dir(ctx) / "backup"
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _prune_target_allowed(ctx: SwapContext, target: Path) -> bool:
+    """True only for a real (non-link) direct child of <CLOVER_HOME>/desktop/backup
+    that does not hold, and is not inside, the active install or a data folder."""
+    try:
+        if target.is_symlink() or not target.is_dir():
+            return False
+        root = _backup_root(ctx).resolve()
+        real = target.resolve()
+        if real.parent != root or real == root:
+            return False
+        protected = [Path(ctx.clover_home).resolve(), Path(ctx.install_dir).resolve()]
+        rec = read_receipt(ctx) or {}
+        for key in ("root", "exec"):
+            if rec.get(key):
+                protected.append(Path(rec[key]).resolve())
+        for tail in (user_data_dir, host_data_dir, install_root):
+            try:
+                protected.append(Path(tail(ctx)).resolve())
+            except Exception:
+                pass
+        for prot in protected:
+            if _inside(prot, real):  # the backup holds something live
+                return False
+            if prot != Path(ctx.clover_home).resolve() and _inside(real, prot):
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _backup_time(name: str) -> Optional[float]:
+    """When the backup was made, from its own stamp (local time, as written by the swap)."""
+    try:
+        return time.mktime(time.strptime(name, _STAMP_FORMAT))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _swap_running(ctx: SwapContext) -> bool:
+    rec = read_receipt(ctx) or {}
+    if str(rec.get("status") or "") in ("in_progress", "rolling_back"):
+        return True
+    marker = state_dir(ctx) / IN_PROGRESS_NAME
+    try:
+        return time.time() - marker.stat().st_mtime < _STALE_IN_PROGRESS_SECONDS
+    except OSError:
+        return False
+
+
+def prune_desktop_backups(ctx: SwapContext) -> PruneResult:
+    """Delete old-app backups older than ``ctx.desktop_backup_days``. Never raises."""
+    res = PruneResult()
+    days = int(getattr(ctx, "desktop_backup_days", DEFAULT_BACKUP_DAYS) or 0)
+    if days <= 0:
+        res.skipped_reason = "keep forever"
+        return res
+    try:
+        root = _backup_root(ctx)
+        if root.is_symlink() or not root.is_dir():
+            res.skipped_reason = "no backups"
+            return res
+        if _swap_running(ctx):
+            res.skipped_reason = "swap or rollback in progress"
+            return res
+        cutoff = time.time() - days * 86400
+        for entry in sorted(root.iterdir()):
+            made = _backup_time(entry.name)
+            if made is None or made > cutoff:
+                continue  # unreadable stamp or still young: keep
+            if not _prune_target_allowed(ctx, entry):
+                continue
+            if _remove_tree(ctx, entry):
+                res.removed.append(entry)
+            else:
+                res.failed.append(entry)
+                logger.warning("desktop backup %s could not be deleted (in use?); leaving it for next time", entry)
+        if res.removed:
+            _write_pruned_marker(ctx, days, res.removed)
+    except Exception as exc:  # housekeeping must never break an update or the gateway
+        logger.warning("desktop backup cleanup skipped: %s", exc)
+    return res
+
+
+def _write_pruned_marker(ctx: SwapContext, days: int, removed: List[Path]) -> None:
+    try:
+        path = state_dir(ctx) / PRUNED_NAME
+        old: dict = {}
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        names = sorted({*(old.get("removed") or []), *(p.name for p in removed)})
+        path.write_text(json.dumps({"days": days, "at": _now(), "removed": names}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _backup_removed_message(ctx: SwapContext, rec: dict) -> Optional[str]:
+    """Plain sentence when the receipt's old-app backup was deleted by the retention prune."""
+    try:
+        marker = json.loads((state_dir(ctx) / PRUNED_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    wanted = [rec.get("previous")] + [r.get("backup") for r in rec.get("removed", [])]
+    wanted = [Path(w) for w in wanted if w]
+    if not wanted or any(w.exists() for w in wanted):
+        return None
+    days = marker.get("days") or getattr(ctx, "desktop_backup_days", DEFAULT_BACKUP_DAYS)
+    return (f"The old desktop app backup was removed after {days} days, so it cannot be restored. "
+            "Your current desktop app is unchanged. To get an older app, reinstall it from the release page.")
+
+
+def prune_desktop_backups_quietly(project_root: Optional[Path] = None, *, clover_home: Optional[Path] = None,
+                                  config: Optional[dict] = None) -> PruneResult:
+    """Housekeeping entry point (``clover update`` start, gateway startup). Never raises."""
+    try:
+        from clover_constants import get_clover_home
+        home = Path(clover_home) if clover_home else Path(get_clover_home())
+        if config is None:
+            from clover_cli.config import load_config
+            config = load_config() or {}
+        ctx = SwapContext(
+            platform_key=detect_platform_key(), home=Path.home(), clover_home=home,
+            install_dir=Path(project_root or Path(__file__).resolve().parent.parent),
+            desktop_backup_days=desktop_backup_days(config),
+        )
+        return prune_desktop_backups(ctx)
+    except Exception as exc:
+        logger.warning("desktop backup cleanup skipped: %s", exc)
+        return PruneResult(skipped_reason=str(exc))
 
 
 def update_settings(config: Optional[dict] = None) -> tuple[Optional[str], Optional[str]]:
@@ -1428,6 +1645,7 @@ def context_from_install(project_root: Path, *, clover_home: Optional[Path] = No
         install_dir=Path(project_root),
         release_tag=release_tag or cfg_tag,
         desktop_app=desktop_app_updates_enabled(config),
+        desktop_backup_days=desktop_backup_days(config),
     )
     if feed:
         ctx.api_base = feed
