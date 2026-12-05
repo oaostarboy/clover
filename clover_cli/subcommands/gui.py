@@ -77,4 +77,18 @@ def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
         default="Clover Local Signing",
         help="Certificate name to create/use for --setup-tcc-identity (default: Clover Local Signing)",
     )
+    gui_parser.add_argument(
+        "--install",
+        action="store_true",
+        help="Install (or update) the prebuilt desktop app, open it, then retire the old one",
+    )
+    gui_parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help="Undo the last desktop app install and bring the previous app back",
+    )
+    gui_parser.add_argument(
+        "--release",
+        help="Release tag to install from (default: latest release of Clover core)",
+    )
     gui_parser.set_defaults(func=cmd_gui)

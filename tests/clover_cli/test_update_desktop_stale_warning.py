@@ -67,40 +67,48 @@ def _run(desktop_dir):
     )
 
 
-def test_failed_rebuild_returns_false_and_keeps_the_retry_hint(desktop_env, capsys):
-    desktop_dir, calls = desktop_env
-    assert _run(desktop_dir) is False
-    assert calls["builds"] == 2
-    out = capsys.readouterr().out
-    assert "Desktop build failed" in out
-    assert "stage-native-deps" in out
-    assert "Update complete" not in out
+def _fake_swap(monkeypatch, status, message):
+    from clover_cli import desktop_swap
 
-
-def test_successful_rebuild_returns_true(desktop_env, monkeypatch, capsys):
-    desktop_dir, _calls = desktop_env
-    builds = []
+    seen = []
+    monkeypatch.setattr(desktop_swap, "context_from_install", lambda root, **k: root)
     monkeypatch.setattr(
-        update_cmd._m(),
-        "_run_logged_subprocess",
-        staticmethod(lambda cmd, cwd=None, env=None: builds.append(cmd) or _Result(0)),
+        desktop_swap,
+        "swap_desktop",
+        lambda ctx: seen.append(ctx) or desktop_swap.SwapResult(status, message),
     )
+    return seen
+
+
+def test_update_never_compiles_desktop_on_the_users_machine(desktop_env, monkeypatch, capsys):
+    """The old Electron build step is replaced by the prebuilt swap."""
+    desktop_dir, calls = desktop_env
+    seen = _fake_swap(monkeypatch, "installed", "The new Clover desktop app is installed and open.")
     assert _run(desktop_dir) is True
-    assert len(builds) == 1
+    assert calls["builds"] == 0 and len(seen) == 1
+    assert "installed and open" in capsys.readouterr().out
+
+
+def test_kept_old_app_never_fails_the_update(desktop_env, monkeypatch, capsys):
+    desktop_dir, calls = desktop_env
+    _fake_swap(monkeypatch, "kept_old", "Your desktop app stays as it is for now.")
+    assert _run(desktop_dir) is True
     out = capsys.readouterr().out
-    assert "Desktop app updated (will restart when idle)" in out
-    assert "Desktop app up to date" not in out
+    assert "stays as it is" in out and "Traceback" not in out
+    assert calls["builds"] == 0
 
 
-def test_up_to_date_desktop_returns_true_without_spawning(desktop_env):
+def test_up_to_date_desktop_returns_true_without_spawning(desktop_env, monkeypatch):
     desktop_dir, calls = desktop_env
     calls["build_needed"] = False
+    _fake_swap(monkeypatch, "up_to_date", "The Clover desktop app is up to date.")
     assert _run(desktop_dir) is True
     assert calls["builds"] == 0
 
 
 def test_desktop_never_installed_returns_true(tmp_path, monkeypatch):
     spawned = []
+    monkeypatch.setattr(update_cmd, "_should_auto_build_desktop_on_update", lambda: False)
     monkeypatch.setattr(
         update_cmd,
         "_m",

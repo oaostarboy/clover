@@ -18,6 +18,14 @@ import pytest
 from clover_cli import main as cli_main
 
 
+@pytest.fixture(autouse=True)
+def _legacy_build_path(monkeypatch):
+    """These tests cover the on-machine build path of ``cmd_gui``. The prebuilt
+    swap (network + git credentials) has its own tests in test_desktop_swap.py;
+    never reach it from here (it would read real credentials / hang on CI)."""
+    monkeypatch.setattr(cli_main, "_cmd_desktop_prebuilt", lambda args: None)
+
+
 def _ns():
     return argparse.Namespace(
         skip_build=False, build_only=True, force_build=False, source=False,

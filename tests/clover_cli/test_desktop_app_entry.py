@@ -132,13 +132,18 @@ class TestRebuildDesktopAutoBuild:
         monkeypatch.setattr(
             "clover_constants.with_clover_node_path", lambda: {}
         )
+        swaps = []
+        monkeypatch.setattr(
+            update_cmd, "_swap_to_prebuilt_desktop", lambda: swaps.append(1) or True
+        )
 
         res = update_cmd._rebuild_desktop_after_update(
             desktop_dir, had_desktop_app_before_update=False
         )
         assert res is True
-        assert len(builds) == 1
-        assert len(registered) == 1
+        # Desktop-capable machine gets the prebuilt app; nothing compiles.
+        assert swaps == [1]
+        assert builds == []
 
     def test_rebuild_skips_when_never_had_desktop_and_headless(
         self, tmp_path, monkeypatch
