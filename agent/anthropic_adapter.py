@@ -691,7 +691,6 @@ def _common_betas_for_base_url(
 def _apply_custom_provider_extra_headers(kwargs: Dict[str, Any], route) -> None:
     """Merge ``custom_providers[].extra_headers`` onto ``kwargs["default_headers"]``.
 
-    Adapted from NousResearch/hermes-agent 6f6ed01355 (MIT).
 
     ``route`` is the caller's raw base_url (the ``/v1`` form ``custom_providers``
     entries are keyed by; ``kwargs["base_url"]`` has it stripped). Provider headers

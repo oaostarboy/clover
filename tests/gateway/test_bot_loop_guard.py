@@ -1,6 +1,6 @@
 """Bot-to-bot loop guard: ``_is_user_authorized`` peeks, ``_admit_bot_message`` counts.
 
-Ported from Hermes's tests/gateway/test_bot_loop_guard.py; the BotLoopGuard
+the BotLoopGuard
 mechanics, ``_is_user_authorized``/``_admit_bot_message`` method names and
 semantics are identical, so the core scenarios translate directly. The
 ingress/busy-path integration tests are rewritten against Clover's own

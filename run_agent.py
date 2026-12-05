@@ -8905,7 +8905,6 @@ class AIAgent:
                             "stopping to protect the transcript."
                         )
 
-                    # Adapted from NousResearch/hermes-agent f925b01791 (MIT):
                     # agent/turn_facade_lease.py refresh_tick + bae3a01012 /
                     # 23cd990268 / b8788c3cb1.
                     _lease_authority_deadline = _durable_lease_expires_at(

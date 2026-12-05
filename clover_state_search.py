@@ -2390,7 +2390,6 @@ class SessionSearchMixin:
                         "FTS optimize failed for %s: %s", tbl, exc
                     )
                 except sqlite3.DatabaseError as exc:
-                    # Adapted from NousResearch/hermes-agent a0b14df1bc (MIT)
                     # SQLITE_CORRUPT is a DatabaseError, not an
                     # OperationalError: skip this index, keep optimizing the
                     # healthy ones, and leave no transaction open.
@@ -2450,7 +2449,6 @@ class SessionSearchMixin:
                             "FTS rebuild failed for %s: %s", tbl, exc
                         )
                     except sqlite3.DatabaseError as exc:
-                        # Adapted from NousResearch/hermes-agent e9a981bb6c (MIT)
                         # SQLITE_CORRUPT ("database disk image is malformed")
                         # is a DatabaseError, not an OperationalError — the
                         # very class this recovery exists for. Roll back and

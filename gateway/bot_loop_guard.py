@@ -6,7 +6,7 @@ guard counts admitted bot messages per conversation and drops further ones
 for ``cooldown_seconds`` once ``max_events`` land inside ``window_seconds``.
 Settings: config.yaml ``gateway.bot_loop_guard``.
 
-Ported from Hermes's gateway/bot_loop_guard.py (same idea, same defaults).
+(same idea, same defaults).
 """
 
 from __future__ import annotations

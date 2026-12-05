@@ -1275,7 +1275,7 @@ _HEARTBEAT_STALE_CYCLES_IN_TOOL = 40  # 40 * 30s = 1200s stuck on same tool → 
 # After the wait for a child ends (configured cap elapsed), keep polling the worker this long for
 # its real result: a child that already wrote its final answer often finishes unwinding a moment
 # later, and that recorded result must be collected instead of a synthesized timeout.
-# Adapted from NousResearch/hermes-agent 79e222d869 (MIT), #113222.
+# #113222.
 _STALE_RESULT_GRACE_SECONDS = 2.0
 DEFAULT_TOOLSETS = ["terminal", "file", "web"]
 
@@ -3494,7 +3494,6 @@ def _run_single_child(
             try:
                 result = _child_future.result(timeout=child_timeout)
             except FuturesTimeoutError:
-                # Adapted from NousResearch/hermes-agent 79e222d869 (MIT):
                 # grace-collect (#113222). A child that already wrote its
                 # final answer often lands its result moments after the wait
                 # gave up; synthesizing a timeout here throws that real

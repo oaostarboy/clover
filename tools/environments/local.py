@@ -2115,7 +2115,6 @@ class LocalEnvironment(BaseEnvironment):
                         raise
 
                 if pgid == os.getpgrp():
-                    # Adapted from NousResearch/hermes-agent 2f41514cae (MIT):
                     # a spawner that skipped setsid leaves the child in OUR
                     # group; killpg would take Clover down. Kill by PID only.
                     proc.kill()

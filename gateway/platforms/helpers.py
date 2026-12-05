@@ -98,7 +98,6 @@ class MessageDeduplicator:
         )
 
 
-# Adapted from NousResearch/hermes-agent 43b8951beb (MIT).
 def inbound_dedup_caches(adapter: Any) -> Dict[str, MessageDeduplicator]:
     """The adapter's ``MessageDeduplicator`` attributes, by name.
 

@@ -66,6 +66,6 @@ def build_setup_parser(subparsers, *, cmd_setup: Callable) -> None:
         "or unset, instead of running the full reconfigure wizard.",
     )
     # --portal removed 2026-08-30: it ran a one-shot login against a hosted
-    # service this fork does not run, whose address is empty here, so the flag
+    # service Clover does not run, whose address is empty here, so the flag
     # could only ever end in "Request URL is missing an 'http://' protocol".
     setup_parser.set_defaults(func=cmd_setup)

@@ -5,7 +5,7 @@ background subagent, no queued subagent completion notice (each of those
 delivers a new turn later, so restarting now would drop or repeat it). The wait
 is bounded by ``agent.restart_after_turn_timeout`` in config.yaml.
 
-Adapted from NousResearch/hermes-agent 579565e0e1 (gateway/restart_when_idle.py).
+(gateway/restart_when_idle.py).
 """
 from __future__ import annotations
 

@@ -285,7 +285,7 @@ function GatewayAddressForm({ onSaved }: { onSaved: () => void }) {
   )
 }
 
-/** compact = T3-style: a calm row with a Connect button; the one-time code opens in a dialog. */
+/** compact = a calm row with a Connect button; the one-time code opens in a dialog. */
 export function PhonePairingSection({ compact = false }: { compact?: boolean }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<null | PhonePairingStatus>(null)

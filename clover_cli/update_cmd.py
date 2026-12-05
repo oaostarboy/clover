@@ -8579,7 +8579,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
     # dies on "File exists". Release it, once stale, as soon as no live git can own it
     # (ownership proof, once it is past the stale-age floor), before anything
     # touches the checkout.
-    # Adapted from NousResearch/hermes-agent a81d3408bc (MIT).
     try:
         from clover_cli.gitlock import release_dead_index_lock
 

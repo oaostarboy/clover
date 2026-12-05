@@ -27,7 +27,7 @@ def _check(status: str, detail: str | None = None, **extra: Any) -> dict[str, An
 def _probe_state_db(home: Path) -> dict[str, Any]:
     """Read-only schema probe plus the process-wide corruption latch.
 
-    Adapted from NousResearch/hermes-agent bd945ec384 (MIT). The schema read only
+    The schema read only
     catches an unreadable header or schema; damage deeper in the file surfaces when
     a reader or writer touches it, and those publish into ``clover_state_health``.
     Reporting the latch here keeps readiness, ``/api/status`` and the session list

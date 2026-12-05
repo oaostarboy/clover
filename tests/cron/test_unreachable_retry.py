@@ -5,7 +5,7 @@ network/DNS error before ANY model call gets its ``next_run_at`` pulled earlier 
 bounded ladder (5/15/30 min); a run that reaches the model resets the ladder, and the
 ladder never fires past its last rung.
 
-Ported from Hermes's tests/cron/test_unreachable_retry.py. Clover has no separate
+Clover has no separate
 scheduler_preflight module — the classifier is cron.scheduler._is_transient_provider_resolve_error,
 reused as-is (cron/unreachable_retry.py wraps it). CLOVER_HOME isolation comes from the
 global autouse _isolate_clover_home fixture (tests/conftest.py); no per-file HOME fixture

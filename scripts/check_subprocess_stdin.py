@@ -57,7 +57,6 @@ TUI_CONTEXT_DIRS = [
 # this script runs as a standalone subprocess — ``clover_constants`` isn't
 # on ``sys.path`` until the repo root is added.
 
-# Adapted from NousResearch/hermes-agent 1b8bd66b7f, 04dc1c6ea0 (MIT)
 # subprocess and os APIs that inherit stdin by default when called without
 # an explicit stdin= argument, keyed by the module name the call is made on.
 # Calls are found as ast.Call nodes, so arguments that start on the next line

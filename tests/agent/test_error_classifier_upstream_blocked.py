@@ -12,7 +12,6 @@ Two shapes are not key rejections:
 
 Generic 403 and every 401 keep the ``auth`` verdict.
 
-Adapted from NousResearch/hermes-agent 6f6ed01355 and 1213109474 (MIT).
 """
 
 import pytest

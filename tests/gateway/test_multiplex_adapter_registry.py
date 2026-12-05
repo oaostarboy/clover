@@ -291,7 +291,7 @@ class TestSecondaryProfileFatalRecovery:
     @pytest.mark.asyncio
     async def test_secondary_reconnect_keeps_inbound_dedup(self, monkeypatch):
         """A secondary profile's rebuilt adapter still drops an inbound ID the
-        stale one admitted (adapted from NousResearch/hermes-agent 43b8951beb, MIT)."""
+        stale one admitted ( MIT)."""
         from gateway.platforms.helpers import MessageDeduplicator
 
         runner = _secondary_recovery_runner()

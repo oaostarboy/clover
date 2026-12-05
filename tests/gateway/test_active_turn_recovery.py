@@ -556,7 +556,7 @@ async def test_unclean_recovery_does_not_resend_a_previous_turns_reply(
 
     The transcript's last assistant row is then the PREVIOUS turn's reply
     (older than the marker). Adopting it would re-send an old answer and
-    silently drop the interrupted one (Hermes 360b9697ac timestamp guard).
+    silently drop the interrupted one.
     """
     import time as _time
 

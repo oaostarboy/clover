@@ -1,6 +1,5 @@
 """Private, atomic JSON persistence for Google Workspace credentials.
 
-Adapted from upstream hermes-agent 16b7c7dcdf.
 """
 
 from __future__ import annotations

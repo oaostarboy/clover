@@ -35,7 +35,7 @@ const SYSTEM_MONO = 'Menlo, Monaco, "SF Mono", "Courier Prime", monospace, ' + E
 export const DEFAULT_TYPOGRAPHY: DesktopThemeTypography = { fontSans: SYSTEM_SANS, fontMono: SYSTEM_MONO }
 
 /**
- * Clover — the canonical Clover desktop identity, forked from the GitHub VS Code
+ * Clover — the canonical Clover desktop identity, derived from the GitHub VS Code
  * theme (github.github-vscode-theme). Light is GitHub Light Default, dark is
  * GitHub Dark Default, both converted through the same path a Marketplace
  * install takes, so the palette here is byte-identical to importing the
@@ -47,7 +47,7 @@ export const DEFAULT_TYPOGRAPHY: DesktopThemeTypography = { fontSans: SYSTEM_SAN
 /**
  * GitHub — the upstream palette, unmodified.
  *
- * `clover` is a fork of this with its own accent, so shipping both keeps the
+ * `clover` is a variant of this with its own accent, so shipping both keeps the
  * original available on its own terms instead of only existing as the thing
  * clover diverged from. Everything but the accent family is identical between
  * them; separate presets are what let clover's accent move without silently

@@ -8293,7 +8293,6 @@ class SessionDB(SessionSearchMixin, SessionSchemaMixin, SessionPortabilityMixin)
         ``/stop`` while waiting), acquisition stops immediately and returns
         False without consuming the full ``wait_seconds`` budget.
         """
-        # Adapted from NousResearch/hermes-agent 73f7fc2ca5 (MIT)
         deadline = time.monotonic() + max(0.0, float(wait_seconds))
         patience = acquire_patience_s
         wait_started = None

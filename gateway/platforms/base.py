@@ -6061,7 +6061,7 @@ class BasePlatformAdapter(ABC):
 
         Runs only once the final reply is ledgered or nothing more is owed, so
         no kill leaves a persisted reply with neither marker nor ledger row.
-        Ported from NousResearch/hermes-agent 360b9697ac (MIT). Idempotent.
+        Idempotent.
         """
         if getattr(event, "_turn_marker_handoff", False) and getattr(
             event, "_gateway_active_turn_token", None
@@ -6735,7 +6735,6 @@ class BasePlatformAdapter(ABC):
         self._active_sessions[session_key] = command_guard
         thread_meta = _thread_metadata_for_source(event.source, _reply_anchor_for_event(event))
         # Hold debounced text while the runner decides; restored if it refuses the interrupt
-        # (upstream hermes-agent 90f17a3541).
         held = self._text_debounce_store().pop(session_key, None)
         if held is not None and held.task is not None and not held.task.done():
             held.task.cancel()
@@ -7434,7 +7433,7 @@ class BasePlatformAdapter(ABC):
                             _obligation_id = None
                     if _obligation_id is not None:
                         # The ledger now owns crash recovery: release the turn marker
-                        # (Hermes 360b9697ac, MIT). Idempotent via the CAS clear.
+                        # Idempotent via the CAS clear.
                         await self._release_turn_marker(event)
                     result = await delivery_adapter._send_with_retry(
                         chat_id=event.source.chat_id,

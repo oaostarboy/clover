@@ -50,8 +50,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 APP_ID = "ca.cloverai.clover"
-# "Clover Fork.app" on the maintainer's Mac carries this id: an earlier desktop
-# build, not our app. The update quits it and moves it to the backup (rollback
+# An older desktop build on the maintainer's Mac carries this id, not our app. The update quits it and moves it to the backup (rollback
 # puts it back) so nothing old runs beside the new app.
 FOREIGN_APP_IDS = frozenset({"ca.cloverai.desktop"})
 OLD_APP_ID = "com.cloverc1.clover"

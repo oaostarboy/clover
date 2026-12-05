@@ -37,7 +37,7 @@ _PEER_DISPLAY = {
     "vegas": "Vegas",
 }
 _PEER_RUNTIME = {
-    "octavia": "Hermes",
+    "octavia": "Clover",
     "alfred": "Clover C1",
     "suni": "Clover C1",
     "oracle": "Clover C1",

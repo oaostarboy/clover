@@ -1,8 +1,7 @@
 """Telegram update-ID admission across PTB dispatch, adapter rebuilds and restarts.
 
 Telegram redelivers an update whose acknowledgement never landed (crash, reconnect,
-adapter rebuild). The admission gate must answer it once. Ported in spirit from
-NousResearch/hermes-agent tests/plugins/test_telegram_update_admission.py; the real
+adapter rebuild). The admission gate must answer it once. The real
 PTB Application and real Clover handler registration are used. Only the network
 request is stubbed.
 """
