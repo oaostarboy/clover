@@ -696,8 +696,18 @@ class TestPrefetchServerRetainVisibility:
         # retain_async=False → no server-side op to wait on.
         assert p._pending_retain_ops == set()
 
-    def test_prefetch_waits_for_server_completion_before_recall(self, provider):
-        """Recall must not run until the tracked async op reports completed."""
+    def test_prefetch_waits_for_server_completion_before_recall(self, provider_with_config):
+        """Recall must not run until the tracked async op reports completed.
+
+        Deterministic on slow runners: the drain budget is unbounded (0 = wait
+        for the real completion signal, no wall-clock deadline) and the 0.5s
+        status-poll spacing is removed, so the outcome depends only on the
+        order of events, never on how fast the machine is. Previously a fixed
+        5s join plus 10s product budget lost to a slow first poll (lazy import
+        of hindsight_client_api) on loaded CI runners: ``[] == ['recall']``.
+        """
+        provider = provider_with_config(prefetch_retain_drain_timeout=0)
+        provider._RETAIN_OP_POLL_INTERVAL_S = 0
         order = []
 
         async def _recall(**kwargs):
@@ -706,18 +716,30 @@ class TestPrefetchServerRetainVisibility:
 
         provider._client = self._client_with_ops(["pending", "pending", "completed"])
         provider._client.arecall = AsyncMock(side_effect=_recall)
+        status_side_effect = provider._client.operations.get_operation_status.side_effect
+
+        async def _status(**kwargs):
+            resp = await status_side_effect(**kwargs)
+            order.append(f"status:{resp.status}")
+            return resp
+
+        provider._client.operations.get_operation_status.side_effect = _status
 
         provider.sync_turn("hello", "world")
         provider._retain_queue.join()
         assert "op-1" in provider._pending_retain_ops
 
         provider.queue_prefetch("next turn query")
-        if provider._prefetch_thread:
-            provider._prefetch_thread.join(timeout=5.0)
+        assert provider._prefetch_thread is not None
+        # Hang guard only; the wait itself has no time budget.
+        provider._prefetch_thread.join(timeout=120.0)
+        assert not provider._prefetch_thread.is_alive(), "prefetch never finished"
 
-        # Recall ran, the op was polled to completion, and the pending set
+        # Recall ran only after the server reported completion.
+        assert order == ["status:pending", "status:pending", "status:completed", "recall"]
+        # The op was polled to completion, and the pending set
         # was cleared (so a later prefetch won't re-poll it).
-        assert order == ["recall"]
+        assert [e for e in order if e == "recall"] == ["recall"]
         assert provider._client.operations.get_operation_status.await_count >= 3
         assert provider._pending_retain_ops == set()
 
