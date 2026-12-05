@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.17 | Clover C2.1.17 | 2026-12-05
+
+- The desktop app now shows the same version as the iPhone app: 2.1.17.
+- The "What's new" card on the desktop app reads 2.1.17 too.
+- When you update, the old desktop app is closed and moved aside; undo with clover desktop --rollback.
+- Old desktop app backups are deleted after 7 days.
+- To keep your desktop app as it is, set updates.desktop_app: false in config.yaml.
+
 ## 2.1.16 | Clover C2.1.16 | 2026-12-05
 
 - The desktop app has a fresh new look: a tall window with the same layout as your phone.
