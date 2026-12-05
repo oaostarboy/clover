@@ -169,8 +169,9 @@ exit 0
 """
 
 
-@pytest.fixture
-def legacy_install(tmp_path):
+@pytest.fixture(scope="module")
+def legacy_install(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("legacy156")
     if not _have_v156():
         message = f"{V156_TAG} ({V156_SHA[:8]}) is not available in this clone"
         if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -258,12 +259,20 @@ def _start_legacy_gateway(fx):
     pytest.fail("1.5.6 gateway did not start:\n" + (fx.tmp / "gateway-old.log").read_text(errors="replace")[-3000:])
 
 
-def test_released_1_5_6_updater_lands_a_running_gateway_on_this_tree(legacy_install):
+@pytest.fixture(scope="module")
+def landed(legacy_install):
+    """ONE real 1.5.6 -> this-tree transition, shared by both tests.
+
+    The transition is the expensive part (a real 1.5.6 gateway start, the
+    released ``clover update --gateway`` and the frozen restart watcher's
+    stand-down). Both tests used to perform it from scratch; the second test
+    only needs the landed state to prove a retry is a clean no-op, and its
+    old copy of the first update asserted a subset of what the first test
+    asserts. Running it once halves the file's wall time without dropping a
+    single assertion.
+    """
     fx = legacy_install
     old_gateway, old_state = _start_legacy_gateway(fx)
-    assert old_state["code_sha"] == V156_SHA
-    assert "update_restart_capability" not in old_state, "fixture gateway must be a true 1.5.6 gateway"
-
     result = subprocess.run(
         [str(fx.install / "venv" / "bin" / "python"), "-m", "clover_cli.main", "update", "--yes", "--gateway"],
         cwd=fx.install, env=fx.env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -271,6 +280,33 @@ def test_released_1_5_6_updater_lands_a_running_gateway_on_this_tree(legacy_inst
     )
     output = result.stdout + result.stderr
     (fx.tmp / "update-output.txt").write_text(output, encoding="utf-8")
+
+    deadline = time.monotonic() + SETTLE_TIMEOUT
+    state = {}
+    landed_ok = False
+    while result.returncode == 0 and time.monotonic() < deadline:
+        state = _read_state(fx.home)
+        if (state.get("pid") not in (None, old_gateway.pid) and state.get("code_sha") == fx.candidate
+                and state.get("gateway_state") == "running"):
+            landed_ok = True
+            break
+        time.sleep(1)
+    beacon = fx.home / ".clover-update-heartbeat.json"
+    if landed_ok:
+        beacon_deadline = time.monotonic() + SETTLE_TIMEOUT
+        while beacon.exists() and time.monotonic() < beacon_deadline:
+            time.sleep(1)
+    return SimpleNamespace(fx=fx, old_gateway=old_gateway, old_state=old_state, result=result,
+                           output=output, state=state, landed_ok=landed_ok, beacon=beacon)
+
+
+def test_released_1_5_6_updater_lands_a_running_gateway_on_this_tree(landed):
+    fx = landed.fx
+    old_gateway, old_state = landed.old_gateway, landed.old_state
+    assert old_state["code_sha"] == V156_SHA
+    assert "update_restart_capability" not in old_state, "fixture gateway must be a true 1.5.6 gateway"
+
+    result, output = landed.result, landed.output
     lowered = output.lower()
 
     assert result.returncode == 0, f"released updater exited {result.returncode}:\n{output[-4000:]}"
@@ -287,15 +323,8 @@ def test_released_1_5_6_updater_lands_a_running_gateway_on_this_tree(legacy_inst
     assert receipt["delivery_restart_guard"]["status"] == "legacy-proceed"
 
     # The legacy gateway was restarted onto the new code and says so.
-    deadline = time.monotonic() + SETTLE_TIMEOUT
-    state = {}
-    while time.monotonic() < deadline:
-        state = _read_state(fx.home)
-        if (state.get("pid") not in (None, old_gateway.pid) and state.get("code_sha") == fx.candidate
-                and state.get("gateway_state") == "running"):
-            break
-        time.sleep(1)
-    else:
+    state = landed.state
+    if not landed.landed_ok:
         pytest.fail(f"gateway never came back on the new code: {state}\n{output[-3000:]}")
     assert old_gateway.poll() is not None or not _pid_alive(old_gateway.pid)
     assert state["update_restart_capability"] == "reply-carriers-through-ack-v1"
@@ -304,31 +333,18 @@ def test_released_1_5_6_updater_lands_a_running_gateway_on_this_tree(legacy_inst
     # No stale markers that would make a retry refuse or loop, and no rollback.
     for stale in ("fleet_restart_pending", ".update-incomplete"):
         assert not (fx.home / stale).exists(), stale
-    beacon_deadline = time.monotonic() + SETTLE_TIMEOUT
-    beacon = fx.home / ".clover-update-heartbeat.json"
-    while beacon.exists() and time.monotonic() < beacon_deadline:
-        time.sleep(1)
-    assert not beacon.exists(), "the frozen restart watcher never stood down"
+    assert not landed.beacon.exists(), "the frozen restart watcher never stood down"
     assert _git("rev-parse", "HEAD", cwd=fx.install) == fx.candidate, "watcher rolled the update back"
     assert _read_state(fx.home).get("pid") == state["pid"], "gateway restarted a second time"
 
 
-def test_second_update_after_landing_is_a_clean_no_op(legacy_install):
+def test_second_update_after_landing_is_a_clean_no_op(landed):
     """After the first transition a retry must not refuse or change anything."""
-    fx = legacy_install
-    _start_legacy_gateway(fx)
-    first = subprocess.run(
-        [str(fx.install / "venv" / "bin" / "python"), "-m", "clover_cli.main", "update", "--yes", "--gateway"],
-        cwd=fx.install, env=fx.env, stdin=subprocess.DEVNULL, capture_output=True,
-        text=True, encoding="utf-8", errors="replace", timeout=UPDATE_TIMEOUT)
-    assert first.returncode == 0, (first.stdout + first.stderr)[-3000:]
-    deadline = time.monotonic() + SETTLE_TIMEOUT
-    while time.monotonic() < deadline:
-        state = _read_state(fx.home)
-        if state.get("code_sha") == fx.candidate and state.get("gateway_state") == "running" \
-                and not (fx.home / ".clover-update-heartbeat.json").exists():
-            break
-        time.sleep(1)
+    fx = landed.fx
+    first = landed.result
+    assert first.returncode == 0, landed.output[-3000:]
+    assert landed.landed_ok, f"gateway never came back on the new code: {landed.state}"
+    assert not landed.beacon.exists(), "the frozen restart watcher never stood down"
     pid = _read_state(fx.home).get("pid")
     second = subprocess.run(
         [str(fx.install / "venv" / "bin" / "python"), "-m", "clover_cli.main", "update", "--yes"],
