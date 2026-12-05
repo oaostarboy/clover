@@ -746,7 +746,7 @@ wheels = [
 
 [[package]]
 name = "clover-c1"
-version = "2.1.15"
+version = "2.1.16"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
