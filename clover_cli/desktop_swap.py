@@ -28,6 +28,7 @@ import base64
 import datetime as _dt
 import hashlib
 import json
+import re
 import os
 import platform
 import plistlib
@@ -65,6 +66,8 @@ MSG_NOT_SHIPPED = "Your desktop app stays as it is: there is no new desktop app 
 MSG_DOWNLOAD = "Your desktop app stays as it is: the new one could not be downloaded, try /update again later."
 MSG_VERIFY = "Your desktop app stays as it is: the new download failed its safety check."
 MSG_START = "Your desktop app stays as it is: the new one did not start, so nothing was changed."
+MSG_START_LEFTOVERS = ("Your desktop app stays as it is: the new one did not start, but its files could not "
+                       "all be removed. Delete {paths} by hand.")
 MSG_NO_DISPLAY = "Your desktop app stays as it is: open your desktop session and run /update again."
 MSG_DONE = "The new Clover desktop app is installed and open."
 MSG_UP_TO_DATE = "The Clover desktop app is up to date."
@@ -111,6 +114,12 @@ class SwapContext:
     # writer(exe, places) points each shortcut at exe.
     lnk_reader: Optional[Callable[[Path], Optional[str]]] = None
     lnk_writer: Optional[Callable[[Path, List[Path]], None]] = None
+    # Cleanup seams (tests: no real processes). lister() -> [(pid, exe)];
+    # killer(pid, force); tree_remover(path) raises when it cannot delete.
+    process_lister: Optional[Callable[[], list]] = None
+    process_killer: Optional[Callable[[int, bool], None]] = None
+    tree_remover: Optional[Callable[[Path], None]] = None
+    cleanup_timeout: float = 30.0
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
@@ -465,29 +474,136 @@ def _run(ctx: SwapContext, args: list, **kw):
     return subprocess.run(args, **kw)
 
 
-def stop_processes_under(root: Path) -> None:
-    """Quit any running copy of the NEW app (exact exe path under root)."""
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _norm_path(p: str) -> str:
+    p = str(p).replace("\\", "/").rstrip("/")
+    # Windows paths compare case-insensitively (C:\Users\... vs c:\users\...).
+    return p.casefold() if (sys.platform == "win32" or re.match(r"^[A-Za-z]:/", p)) else p
+
+
+def _exe_under(exe: Optional[str], root: Path) -> bool:
+    """True only when ``exe`` is a file INSIDE ``root`` (exact path prefix plus
+    separator; ``Clover Desktop Old`` or the old app's Clover.exe never match)."""
+    if not exe:
+        return False
+    e = _norm_path(exe)
+    roots = {_norm_path(str(root))}
+    try:
+        roots.add(_norm_path(str(Path(root).resolve())))
+    except (OSError, RuntimeError):
+        pass
+    return any(e.startswith(r + "/") for r in roots if r)
+
+
+def _default_process_lister(root: Optional[Path] = None) -> list:
+    """Every process as (pid, exe). psutil when present; on Windows without it,
+    PowerShell CIM (full ExecutablePath, so matching is by exact path, never by
+    image name). Filtered to ``root`` when given."""
+    out: list = []
     try:
         import psutil
+        for p in psutil.process_iter(["exe"]):
+            try:
+                out.append((p.pid, p.info.get("exe") or ""))
+            except Exception:
+                pass
     except ImportError:
+        if sys.platform != "win32":
+            return []
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress"],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            data = json.loads(r.stdout or "[]")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return []
+        for d in (data if isinstance(data, list) else [data]):
+            try:
+                out.append((int(d.get("ProcessId")), d.get("ExecutablePath") or ""))
+            except (TypeError, ValueError, AttributeError):
+                pass
+    if root is not None:
+        out = [(pid, exe) for pid, exe in out if _exe_under(exe, root)]
+    return out
+
+
+def _default_process_killer(pid: int, force: bool) -> None:
+    """Stop one process by PID (never by image name)."""
+    try:
+        import psutil
+        try:
+            p = psutil.Process(pid)
+            p.kill() if force else p.terminate()
+        except psutil.Error:
+            pass
         return
-    root_s = str(root.resolve()) + os.sep
-    victims = []
-    for p in psutil.process_iter(["exe"]):
-        exe = p.info.get("exe") or ""
-        if exe.startswith(root_s):
-            victims.append(p)
-    for p in victims:
+    except ImportError:
+        pass
+    if sys.platform == "win32":
         try:
-            p.terminate()
-        except psutil.Error:
+            subprocess.run(["taskkill", "/PID", str(pid)] + (["/F"] if force else []),
+                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
             pass
-    psutil.wait_procs(victims, timeout=10)
-    for p in victims:
+    else:
         try:
-            p.kill()
-        except psutil.Error:
+            os.kill(pid, 9 if force else 15)
+        except OSError:
             pass
+
+
+def stop_processes_under(root: Path, ctx=None) -> list:
+    """Quit any running copy of the NEW app (exact exe path under root).
+    Returns the (pid, exe) still running afterwards."""
+    lister = getattr(ctx, "process_lister", None) or (lambda: _default_process_lister(root))
+    killer = getattr(ctx, "process_killer", None) or _default_process_killer
+    budget = float(getattr(ctx, "cleanup_timeout", 30.0) or 30.0)
+
+    def scan() -> list:
+        return [(pid, exe) for pid, exe in lister() if _exe_under(exe, root)]
+
+    # Polite stop, then re-scan until none remain: helpers start late and the
+    # main Electron process outlives its children (final-2.1.16 VM W5-fail).
+    deadline = time.monotonic() + budget
+    polite_until = time.monotonic() + min(10.0, budget / 3)
+    asked: set = set()
+    rounds = 0
+    while True:
+        left = scan()
+        if not left:
+            return []
+        rounds += 1
+        if time.monotonic() >= deadline or rounds > 400:
+            return left
+        force = time.monotonic() >= polite_until or rounds > 20
+        for pid, _ in left:
+            if force or pid not in asked:
+                killer(pid, force or pid in asked)
+                asked.add(pid)
+        _sleep(0.25)
+
+
+def _remove_tree(ctx, path: Path) -> bool:
+    """Delete ``path``; True when it is gone."""
+    remover = getattr(ctx, "tree_remover", None) or _rmtree_writable
+    # Windows frees a file a moment after the process holding it exits: retry
+    # with a short backoff (~10 s total), then check it is really gone.
+    for attempt in range(8):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                remover(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if not os.path.lexists(path):
+            return True
+        _sleep(min(0.25 * (2 ** attempt), 2.0))
+    return not os.path.lexists(path)
 
 
 def stop_launched(procs: list) -> None:
@@ -743,8 +859,7 @@ def undo_host_registration(ctx: SwapContext, root: Path, snap: dict) -> List[str
         if existed.get(str(data), True) or not data.is_dir() or data.is_symlink():
             continue  # it was there before the swap (or unknown): never touched
         if _all_written_since(data, snap.get("at", time.time())):
-            _rmtree_writable(data)
-            if data.exists():  # e.g. a file still locked on Windows: say so
+            if not _remove_tree(ctx, data):  # e.g. a file still locked on Windows: say so
                 kept.append(f"{data} could not be fully removed")
         else:
             kept.append(f"{data} kept (holds files older than the launch)")
@@ -1082,7 +1197,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     displaced = None  # an OLD app sitting at our install path (macOS ~/Applications/Clover.app)
 
     if root.exists():
-        stop_processes_under(root)
+        stop_processes_under(root, ctx)
         if _os(ctx) == "macos" and _bundle_id(root) == OLD_APP_ID:
             displaced = backup / "displaced" / root.name
             _move(root, displaced)
@@ -1091,12 +1206,13 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
             _move(root, previous)
     _move(top, root)
 
-    def undo_install() -> None:
-        _rm(root)
+    def undo_install() -> List[str]:
+        stuck = [] if _remove_tree(ctx, root) else [str(root)]
         if previous is not None and previous.exists():
             _move(previous, root)
         if displaced is not None and displaced.exists():
             _move(displaced, root)
+        return stuck
 
     exe = manifest_executable(ctx, root, entry)
     if not exe.exists():
@@ -1138,11 +1254,17 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     restart_registered_host(ctx, root)
     ok, why = launch_and_confirm(ctx, exe)
     if not ok:
-        stop_processes_under(root)
-        kept = undo_host_registration(ctx, root, host_snap)
-        undo_install()
+        running = stop_processes_under(root, ctx)
+        kept = [f"still running from {root}: pid {pid} {exe}" for pid, exe in running]
+        kept += undo_host_registration(ctx, root, host_snap)
+        stuck = undo_install()
         undo_launchers()
-        msg = MSG_NO_DISPLAY if why == "no-display" else MSG_START
+        stuck += [k.split(" could not be fully removed")[0] for k in kept if k.endswith("could not be fully removed")]
+        if stuck:
+            kept.append("could not remove: " + ", ".join(stuck))
+            msg = MSG_START_LEFTOVERS.format(paths=", ".join(stuck))
+        else:
+            msg = MSG_NO_DISPLAY if why == "no-display" else MSG_START
         return SwapResult("kept_old", msg, "; ".join([why, *kept]))
 
     # Confirmed: now and only now retire the old app, by exact identifiers.
@@ -1207,13 +1329,15 @@ def rollback(ctx: SwapContext) -> SwapResult:
     if not rec:
         return SwapResult("nothing_to_roll_back", "There is no desktop app change to undo.")
     root = Path(rec["root"])
-    stop_processes_under(root) if root.exists() else None
+    missing = []
+    if root.exists():
+        missing += [f"{exe} (still running)" for _, exe in stop_processes_under(root, ctx)]
     if not rec.get("previous"):
         forget_registered_host(ctx, root)
-    _rm(root)
+    if not _remove_tree(ctx, root):
+        missing.append(f"{root} (could not be removed)")
     for l in rec.get("launchers", []):
         _rm(Path(l))
-    missing = []
     # Launchers that existed before the swap (ours or not) go back exactly;
     # ones the swap created new stay deleted.
     for r in rec.get("replaced_launchers", []):

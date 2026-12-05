@@ -1151,3 +1151,182 @@ def test_linux_failed_start_leaves_a_user_service_that_existed_before(env, monke
         assert unit.read_text() == before
     finally:
         bad.close()
+
+
+# ── failed start: cleanup waits for the new app's processes, retries, verifies ─
+# final-2.1.16 Win11 VM W5-fail (1 of 3): Programs\Clover Desktop\Clover.exe and
+# %APPDATA%\Clover Desktop stayed. The main Clover process outlived its children
+# by ~2 s; the single stop pass never re-checked, and the deletes ignored errors,
+# yet the message still said nothing was changed.
+
+class _FakeProcs:
+    """Process table seam: {pid: exe}. A pid in ``stubborn`` ignores the first
+    ``stubborn[pid]`` stop calls. ``late`` pids appear after N scans. While any
+    process with an exe under ``holds`` is alive, deleting there fails (Windows lock)."""
+
+    def __init__(self, procs, stubborn=None, late=None):
+        self.procs = dict(procs)
+        self.stubborn = dict(stubborn or {})
+        self.late = dict(late or {})  # pid -> (scan number, exe)
+        self.scans = 0
+        self.killed: list = []
+
+    def list(self):
+        self.scans += 1
+        for pid, (n, exe) in list(self.late.items()):
+            if self.scans >= n:
+                self.procs[pid] = exe
+                del self.late[pid]
+        return list(self.procs.items())
+
+    def kill(self, pid, force):
+        self.killed.append((pid, force))
+        if self.stubborn.get(pid, 0) > 0:
+            self.stubborn[pid] -= 1
+            return
+        self.procs.pop(pid, None)
+
+
+def _locking_remover(procs, root_of):
+    real = ds._rmtree_writable
+
+    def rm(path):
+        r = str(root_of())
+        if any(str(exe).startswith(r) for exe in procs.procs.values()):
+            raise PermissionError(13, "in use by another process", str(path))
+        real(path)
+    return rm
+
+
+def _failing_with_procs(env, monkeypatch, procs, **seams):
+    run_key = _FakeRunKey()
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    ud = env.tmp / "Roaming" / "Clover Desktop"
+    monkeypatch.setattr(ds, "_sleep", lambda s: None)
+    real = ctx
+
+    def mk():
+        c = real()
+        inner = c.on_launch
+
+        def on_launch(proc):
+            inner(proc)
+            (ud / "Session Storage").mkdir(parents=True, exist_ok=True)
+            (ud / "DIPS").write_text("x")
+            procs.procs.setdefault(4242, str(new_root / "Clover.exe"))
+        c.on_launch = on_launch
+        c.process_lister = procs.list
+        c.process_killer = procs.kill
+        for k, v in seams.items():
+            setattr(c, k, v)
+        return c
+    return mk, old_exe, new_root, data, ud, run_key
+
+
+def test_windows_failed_start_rescans_until_a_surviving_process_is_gone_then_folders_are_gone(env, monkeypatch):
+    """(a) the main process ignores the first stop and a helper appears late:
+    the re-scan catches both, and only then do the folders go."""
+    procs = _FakeProcs({}, stubborn={4242: 2}, late={})
+    holder = {}
+    mk, old_exe, new_root, data, ud, run_key = _failing_with_procs(
+        env, monkeypatch, procs, tree_remover=_locking_remover(procs, lambda: holder["root"]))
+    holder["root"] = None
+    c = mk()
+    holder["root"] = ds.install_root(c)
+    procs.late = {4343: (3, str(holder["root"] / "resources" / "clover-hostw.exe"))}
+    r = ds.swap_desktop(c)
+    assert r.status == "kept_old" and r.detail.startswith("exited"), (r.message, r.detail)
+    assert procs.procs == {}
+    assert {pid for pid, _ in procs.killed} == {4242, 4343}
+    assert not new_root.exists() and not ud.exists() and not data.exists(), r.detail
+    assert r.message == ds.MSG_START
+    assert old_exe.exists()
+
+
+def test_windows_failed_start_delete_that_fails_twice_then_succeeds_leaves_nothing(env, monkeypatch):
+    """(b) Windows releases handles a moment after exit: retry the delete."""
+    procs = _FakeProcs({})
+    fails: dict = {}
+    real = ds._rmtree_writable
+
+    def flaky(path):
+        fails[str(path)] = fails.get(str(path), 0) + 1
+        if fails[str(path)] <= 2:
+            raise PermissionError(13, "in use", str(path))
+        real(path)
+    mk, old_exe, new_root, data, ud, run_key = _failing_with_procs(env, monkeypatch, procs, tree_remover=flaky)
+    r = ds.swap_desktop(mk())
+    assert r.status == "kept_old", r.detail
+    assert not new_root.exists() and not ud.exists() and not data.exists(), r.detail
+    assert r.message == ds.MSG_START
+    assert max(fails.values()) == 3
+
+
+def test_windows_failed_start_that_cannot_delete_says_so_and_names_the_path(env, monkeypatch):
+    """(c) never claim 'nothing was changed' over a folder that stayed."""
+    procs = _FakeProcs({})
+    real = ds._rmtree_writable
+    mk, old_exe, new_root, data, ud, run_key = _failing_with_procs(env, monkeypatch, procs)
+    root_holder = {}
+
+    def stuck(path):
+        if Path(path) == root_holder["root"]:
+            raise PermissionError(13, "in use", str(path))
+        real(path)
+    c = mk()
+    root_holder["root"] = ds.install_root(c)
+    c.tree_remover = stuck
+    r = ds.swap_desktop(c)
+    assert r.status == "kept_old"
+    assert r.message != ds.MSG_START and "nothing was changed" not in r.message
+    assert str(root_holder["root"]) in r.message or str(root_holder["root"]) in r.detail
+    assert "could not" in r.message.lower()
+    assert old_exe.exists() and not ud.exists()
+
+
+def test_without_psutil_the_windows_fallback_lists_by_exact_path_under_root(monkeypatch, tmp_path):
+    """(d) no psutil: PowerShell/CIM listing, filtered to exe paths under root;
+    taskkill by PID (never by image name, never /T)."""
+    import builtins
+    real_import = builtins.__import__
+
+    def no_psutil(name, *a, **kw):
+        if name == "psutil":
+            raise ImportError("no psutil")
+        return real_import(name, *a, **kw)
+    monkeypatch.setattr(builtins, "__import__", no_psutil)
+    root = Path("C:/Users/u/AppData/Local/Programs/Clover Desktop")
+    listing = json.dumps([
+        {"ProcessId": 11, "ExecutablePath": str(root / "Clover.exe")},
+        {"ProcessId": 12, "ExecutablePath": str(root / "resources" / "clover-hostw.exe").upper()},
+        {"ProcessId": 13, "ExecutablePath": "C:/Users/u/.clover/clover-c1/apps/desktop/release/win-unpacked/Clover.exe"},
+        {"ProcessId": 14, "ExecutablePath": str(root) + " Old/Clover.exe"},
+        {"ProcessId": 15, "ExecutablePath": None},
+    ])
+    ran: list = []
+
+    def fake_run(args, **kw):
+        ran.append(list(args))
+        return subprocess.CompletedProcess(args, 0, listing if args[0].lower().startswith("powershell") else "", "")
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    monkeypatch.setattr(ds.sys, "platform", "win32")
+    found = ds._default_process_lister(root)
+    assert sorted(pid for pid, _ in found) == [11, 12]
+    ds._default_process_killer(12, True)
+    kill = [a for a in ran if a and a[0].lower() == "taskkill"]
+    assert kill == [["taskkill", "/PID", "12", "/F"]]
+    assert all("/IM" not in a and "/T" not in a for a in kill)
+
+
+def test_stop_never_touches_a_process_outside_the_new_root(tmp_path, monkeypatch):
+    """(e) the old app's Clover.exe (and any other app) is never stopped."""
+    monkeypatch.setattr(ds, "_sleep", lambda s: None)
+    root = tmp_path / "Programs" / "Clover Desktop"
+    root.mkdir(parents=True)
+    old = str(tmp_path / ".clover/clover-c1/apps/desktop/release/win-unpacked/Clover.exe")
+    procs = _FakeProcs({1: old, 2: str(root / "Clover.exe"), 3: str(root) + " Old/Clover.exe"})
+    ctx = type("C", (), dict(process_lister=procs.list, process_killer=procs.kill, cleanup_timeout=30.0))()
+    left = ds.stop_processes_under(root, ctx)
+    assert left == []
+    assert {pid for pid, _ in procs.killed} == {2}
+    assert 1 in procs.procs and 3 in procs.procs
