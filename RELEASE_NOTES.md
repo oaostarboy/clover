@@ -15,6 +15,16 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.16 | Clover C2.1.16 | 2026-12-05
+<!-- draft -->
+
+- The desktop app has a fresh new look: a tall window with the same layout as your phone.
+- Meet your Clover: first-run setup learns your name and how you like to work.
+- Move to the app: one tap brings a Telegram Clover's routines into the app, with Undo.
+- Notifications are cleaner, and routines and helper progress arrive as plain chat messages and steps.
+- clover update now installs the new desktop app and keeps the old one; undo with clover desktop --rollback.
+- To keep your desktop app as it is, set updates.desktop_app: false in config.yaml.
+
 ## 2.1.15 | Clover C2.1.15 | 2026-11-27
 
 - Helpers now show a clear title and live progress while they work.
