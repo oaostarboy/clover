@@ -15,6 +15,7 @@ import json
 import os
 import plistlib
 import socket
+import subprocess
 import sys
 import tarfile
 import threading
@@ -883,9 +884,10 @@ def test_windows_failed_start_changes_nothing_and_leaves_no_backups(env, monkeyp
     for a in env.rel.manifest_obj["assets"].values():
         a["sha256"] = hashlib.sha256(env.rel.package).hexdigest()
         a["size"] = len(env.rel.package)
+    env.rel.resign()
     ctx, old_exe, start, desk, new_root = _win(env, monkeypatch)
     r = ds.swap_desktop(ctx())
-    assert r.status == "kept_old"
+    assert r.status == "kept_old" and r.detail.startswith("exited"), (r.message, r.detail)
     assert start.read_text() == str(old_exe) and desk.read_text() == str(old_exe)
     assert old_exe.exists() and not new_root.exists()
     assert ds.read_receipt(ctx()) is None
@@ -902,3 +904,139 @@ def test_windows_no_start_shortcut_before_means_none_after_rollback(env, monkeyp
     assert ds.rollback(ctx()).status == "rolled_back"
     assert not start.exists()
     assert desk.read_text() == str(old_exe)
+
+
+# ── failed start: the new app's own launch registrations are undone ─────────
+# rc3 VM W5-fail: the new app registers its PC-side service at launch (HKCU
+# Run CloverDesktopHost -> <new root>\resources\clover-hostw.exe) and may make
+# ~/.clover-desktop. A failed start removed the app but left both behind.
+
+class _FakeRunKey:
+    """HKCU ...\\Run as a dict; reader/writer/deleter seams."""
+
+    def __init__(self, initial=None):
+        self.values = dict(initial or {})
+
+    def read(self, name):
+        return self.values.get(name)
+
+    def write(self, name, value):
+        self.values[name] = value
+
+    def delete(self, name):
+        self.values.pop(name, None)
+
+
+def _failing_win(env, monkeypatch, run_key, *, make_data=True):
+    """Windows ctx whose fake new app registers its host and makes its data
+    folder at launch, then never shows a window (so the start is not confirmed)."""
+    ctx, old_exe, start, desk, new_root = _win(env, monkeypatch)
+    data = env.home / ".clover-desktop"
+
+    def on_launch(proc):
+        env.launched.append(proc)
+        _fake_lnk_write(new_root / "clover-desktop", [start])
+        run_key.write("CloverDesktopHost",
+                      f'"{new_root}\\resources\\clover-hostw.exe" serve --port 19222')
+        if make_data:
+            data.mkdir(exist_ok=True)
+
+    env.rel.package = _tarball(DEAD_APP.format(version=VERSION))
+    for a in env.rel.manifest_obj["assets"].values():
+        a["sha256"] = hashlib.sha256(env.rel.package).hexdigest()
+        a["size"] = len(env.rel.package)
+    env.rel.resign()
+    base = ctx
+
+    def mk():
+        c = base()
+        c.on_launch = on_launch
+        c.registry_reader, c.registry_writer, c.registry_deleter = run_key.read, run_key.write, run_key.delete
+        return c
+    return mk, old_exe, start, desk, new_root, data
+
+
+def test_windows_failed_start_removes_the_host_entry_the_new_app_registered(env, monkeypatch):
+    run_key = _FakeRunKey({"OneDrive": "onedrive.exe"})
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    r = ds.swap_desktop(ctx())
+    assert r.status == "kept_old" and r.detail.startswith("exited"), (r.message, r.detail)
+    assert run_key.values == {"OneDrive": "onedrive.exe"}
+    assert not data.exists()  # made by the failed launch and empty
+    assert start.read_text() == str(old_exe) and desk.read_text() == str(old_exe)
+    assert old_exe.exists() and not new_root.exists()
+    assert ds.read_receipt(ctx()) is None
+    assert ds.rollback(ctx()).status == "nothing_to_roll_back"
+
+
+def test_windows_failed_start_leaves_a_host_entry_that_existed_before_exactly_as_it_was(env, monkeypatch):
+    before = '"C:\\Elsewhere\\clover-hostw.exe" serve --port 19222'
+    run_key = _FakeRunKey({"CloverDesktopHost": before})
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    data.mkdir()
+    (data / "host.db").write_text("user data")
+    r = ds.swap_desktop(ctx())
+    assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+    assert run_key.values == {"CloverDesktopHost": before}
+    assert (data / "host.db").read_text() == "user data"
+
+
+def test_windows_failed_start_keeps_a_new_data_folder_that_holds_files(env, monkeypatch):
+    run_key = _FakeRunKey()
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    real = ctx
+
+    def mk():
+        c = real()
+        inner = c.on_launch
+
+        def on_launch(proc):
+            inner(proc)
+            (data / "keys.json").write_text("{}")
+        c.on_launch = on_launch
+        return c
+    r = ds.swap_desktop(mk())
+    assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+    assert (data / "keys.json").exists()  # in doubt: left alone
+    assert "CloverDesktopHost" not in run_key.values
+
+
+def test_linux_failed_start_removes_the_user_service_the_new_app_registered(env, monkeypatch):
+    ran: list = []  # never the real user systemd
+    monkeypatch.setattr(ds, "_run", lambda ctx, args, **kw: ran.append(list(args)) or subprocess.CompletedProcess(args, 0, "", ""))
+    unit = env.home / ".config/systemd/user/clover-desktop-host.service"
+    root = _new_root(env)
+    app = DEAD_APP.replace(
+        "exit 3",
+        f'mkdir -p "{unit.parent}" && printf "[Service]\\nExecStart={root}/resources/clover-host serve\\n" > "{unit}"\nexit 3')
+    bad = Release(env.tmp, app_script=app)
+    try:
+        rel_dir, nm, entry, _ = _old_linux_app(env)
+        log: list = []
+        r = ds.swap_desktop(env.ctx(release=bad, command_log=log))
+        assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+        assert not unit.exists()
+        assert ["systemctl", "--user", "disable", "--now", "clover-desktop-host.service"] in ran
+        assert rel_dir.exists() and entry.exists()
+    finally:
+        bad.close()
+
+
+def test_linux_failed_start_leaves_a_user_service_that_existed_before(env, monkeypatch):
+    ran: list = []  # never the real user systemd
+    monkeypatch.setattr(ds, "_run", lambda ctx, args, **kw: ran.append(list(args)) or subprocess.CompletedProcess(args, 0, "", ""))
+    unit = env.home / ".config/systemd/user/clover-desktop-host.service"
+    unit.parent.mkdir(parents=True)
+    before = "[Service]\nExecStart=/opt/other/clover-host serve\n"
+    unit.write_text(before)
+    root = _new_root(env)
+    app = DEAD_APP.replace(
+        "exit 3", f'printf "[Service]\\nExecStart={root}/resources/clover-host serve\\n" > "{unit}"\nexit 3')
+    bad = Release(env.tmp, app_script=app)
+    try:
+        _old_linux_app(env)
+        r = ds.swap_desktop(env.ctx(release=bad, command_log=[]))
+        assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+        assert unit.read_text() == before
+    finally:
+        bad.close()

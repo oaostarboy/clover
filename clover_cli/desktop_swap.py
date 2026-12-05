@@ -105,6 +105,7 @@ class SwapContext:
     env: dict = field(default_factory=lambda: dict(os.environ))
     registry_reader: Optional[Callable[[str], Optional[str]]] = None
     registry_deleter: Optional[Callable[[str], None]] = None
+    registry_writer: Optional[Callable[[str, str], None]] = None
     desktop_app: bool = True  # config.yaml updates.desktop_app
     # Windows .lnk seams (tests: no COM on Linux). reader(path) -> target;
     # writer(exe, places) points each shortcut at exe.
@@ -613,6 +614,106 @@ def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
     return False
 
 
+def _write_windows_run_value(name: str, value: str) -> None:
+    try:
+        import winreg  # type: ignore
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                            0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+    except (ImportError, OSError):
+        pass
+
+
+def _host_registration_file(ctx: SwapContext) -> Optional[Path]:
+    os_ = _os(ctx)
+    if os_ == "linux":
+        return _xdg_config(ctx) / "systemd" / "user" / HOST_SYSTEMD_UNIT
+    if os_ == "macos":
+        return ctx.home / "Library" / "LaunchAgents" / f"{HOST_LAUNCH_AGENT}.plist"
+    return None
+
+
+def host_data_dir(ctx: SwapContext) -> Path:
+    """The PC-side service's data folder the new app creates (CONTRACT.md)."""
+    return ctx.home / ".clover-desktop"
+
+
+def snapshot_host_registration(ctx: SwapContext) -> dict:
+    """Before the new app's first launch: what host registration and data
+    folder exist, so a failed start can put back exactly this."""
+    snap: dict = {"data_existed": host_data_dir(ctx).exists()}
+    if _os(ctx) == "windows":
+        snap["run_value"] = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
+        return snap
+    f = _host_registration_file(ctx)
+    try:
+        snap["file"] = f.read_bytes() if f is not None and f.is_file() else None
+    except OSError:
+        snap["file"] = None
+    return snap
+
+
+def _holds_files(path: Path) -> bool:
+    try:
+        return any(p.is_file() or p.is_symlink() for p in path.rglob("*"))
+    except OSError:
+        return True  # can't tell: treat as the user's
+
+
+def undo_host_registration(ctx: SwapContext, root: Path, snap: dict) -> List[str]:
+    """After a failed start: undo what the new app registered at launch.
+    Only a registration that now points INTO ``root`` and differs from the
+    pre-launch snapshot is touched; it goes back to exactly that snapshot
+    (deleted if there was none). The data folder is removed only if the
+    launch created it and it holds no files. Returns what was left alone."""
+    kept: List[str] = []
+    os_ = _os(ctx)
+    root_s = str(root).lower()
+    try:
+        if os_ == "windows":
+            now = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
+            before = snap.get("run_value")
+            if now and now != before and root_s in now.lower():
+                if before is None:
+                    (ctx.registry_deleter or _delete_windows_run_value)(HOST_RUN_VALUE)
+                else:
+                    (ctx.registry_writer or _write_windows_run_value)(HOST_RUN_VALUE, before)
+        else:
+            f = _host_registration_file(ctx)
+            before = snap.get("file")
+            now_b = f.read_bytes() if f is not None and f.is_file() else None
+            if f is not None and now_b is not None and now_b != before \
+                    and root_s in now_b.decode("utf-8", "replace").lower():
+                if os_ == "linux":
+                    _run(ctx, ["systemctl", "--user", "disable", "--now", HOST_SYSTEMD_UNIT],
+                         capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+                else:
+                    _run(ctx, ["launchctl", "bootout", f"gui/{_uid()}/{HOST_LAUNCH_AGENT}"],
+                         capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+                if before is None:
+                    f.unlink(missing_ok=True)
+                else:
+                    f.write_bytes(before)
+                if os_ == "linux":
+                    _run(ctx, ["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=30,
+                         stdin=subprocess.DEVNULL)
+                    if before is not None:
+                        _run(ctx, ["systemctl", "--user", "enable", "--now", HOST_SYSTEMD_UNIT],
+                             capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+                elif before is not None:
+                    _run(ctx, ["launchctl", "bootstrap", f"gui/{_uid()}", str(f)],
+                         capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        kept.append(f"host registration: {exc}")
+    data = host_data_dir(ctx)
+    if not snap.get("data_existed") and data.is_dir() and not data.is_symlink():
+        if _holds_files(data):
+            kept.append(f"{data} kept (holds files)")
+        else:
+            shutil.rmtree(data, ignore_errors=True)
+    return kept
+
+
 def _split_command(cmd: str) -> List[str]:
     cmd = cmd.strip()
     if cmd.startswith('"'):
@@ -994,14 +1095,18 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
     # Moving the earlier install aside stopped its PC-side service; the app
     # only starts that service when it is not registered yet, so restart the
     # registered one (it points at the same stable path, now the new files).
+    # What host registration / data folder exist now: the new app registers
+    # its PC-side service at launch, and a failed start must undo exactly that.
+    host_snap = snapshot_host_registration(ctx)
     restart_registered_host(ctx, root)
     ok, why = launch_and_confirm(ctx, exe)
     if not ok:
         stop_processes_under(root)
+        kept = undo_host_registration(ctx, root, host_snap)
         undo_install()
         undo_launchers()
         msg = MSG_NO_DISPLAY if why == "no-display" else MSG_START
-        return SwapResult("kept_old", msg, why)
+        return SwapResult("kept_old", msg, "; ".join([why, *kept]))
 
     # Confirmed: now and only now retire the old app, by exact identifiers.
     removed: List[dict] = []
