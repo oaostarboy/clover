@@ -15,6 +15,18 @@
   <a href="README.es.md"><img src="https://img.shields.io/badge/Lang-Español-93d4ac?style=flat-square&labelColor=080e10" alt="Español"></a>
 </p>
 
+## Get Clover on your iPhone
+
+Chat with Clover, approve steps and get notifications from your iPhone. The app pairs with Clover on your own computer.
+
+<p align="center">
+  <a href="https://testflight.apple.com/join/PtRxY1Kx"><img src="https://img.shields.io/badge/iPhone-Join_the_beta_on_TestFlight-080e10?style=for-the-badge&logo=apple&logoColor=white" alt="Join the Clover iPhone beta on TestFlight"></a>
+</p>
+
+<p align="center">Needs iOS 26. Opens in TestFlight.</p>
+
+Get the desktop app: [latest release](https://github.com/oaostarboy/clover/releases/latest).
+
 ## An agent that remembers you
 
 Most assistants forget you the moment you close the tab. You explain your setup, your
