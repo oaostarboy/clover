@@ -641,7 +641,8 @@ def host_data_dir(ctx: SwapContext) -> Path:
 def snapshot_host_registration(ctx: SwapContext) -> dict:
     """Before the new app's first launch: what host registration and data
     folder exist, so a failed start can put back exactly this."""
-    snap: dict = {"data_existed": host_data_dir(ctx).exists()}
+    snap: dict = {"at": time.time(),
+                  "data_existed": {str(p): p.exists() for p in _new_data_dirs(ctx)}}
     if _os(ctx) == "windows":
         snap["run_value"] = (ctx.registry_reader or _windows_run_value)(HOST_RUN_VALUE)
         return snap
@@ -653,19 +654,32 @@ def snapshot_host_registration(ctx: SwapContext) -> dict:
     return snap
 
 
-def _holds_files(path: Path) -> bool:
+def _new_data_dirs(ctx: SwapContext) -> List[Path]:
+    """The NEW app's data folders (host data + its window's user data); the
+    old app's (e.g. %APPDATA%\\Clover) is never in this list."""
+    return [host_data_dir(ctx), user_data_dir(ctx)]
+
+
+def _all_written_since(path: Path, since: float) -> bool:
+    """True when every entry under ``path`` was written at or after ``since``
+    (i.e. it is all the failed launch's own output). Anything older, or
+    anything unreadable, means in doubt."""
     try:
-        return any(p.is_file() or p.is_symlink() for p in path.rglob("*"))
+        for p in path.rglob("*"):
+            if p.lstat().st_mtime < since - 2:
+                return False
+        return True
     except OSError:
-        return True  # can't tell: treat as the user's
+        return False
 
 
 def undo_host_registration(ctx: SwapContext, root: Path, snap: dict) -> List[str]:
     """After a failed start: undo what the new app registered at launch.
     Only a registration that now points INTO ``root`` and differs from the
     pre-launch snapshot is touched; it goes back to exactly that snapshot
-    (deleted if there was none). The data folder is removed only if the
-    launch created it and it holds no files. Returns what was left alone."""
+    (deleted if there was none). A new-app data folder is removed only if it
+    did not exist before the launch and everything in it was written during
+    the launch; otherwise it stays and is named. Returns what was left alone."""
     kept: List[str] = []
     os_ = _os(ctx)
     root_s = str(root).lower()
@@ -705,12 +719,16 @@ def undo_host_registration(ctx: SwapContext, root: Path, snap: dict) -> List[str
                          capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         kept.append(f"host registration: {exc}")
-    data = host_data_dir(ctx)
-    if not snap.get("data_existed") and data.is_dir() and not data.is_symlink():
-        if _holds_files(data):
-            kept.append(f"{data} kept (holds files)")
-        else:
+    existed = snap.get("data_existed") or {}
+    for data in _new_data_dirs(ctx):
+        if existed.get(str(data), True) or not data.is_dir() or data.is_symlink():
+            continue  # it was there before the swap (or unknown): never touched
+        if _all_written_since(data, snap.get("at", time.time())):
             shutil.rmtree(data, ignore_errors=True)
+            if data.exists():  # e.g. a file still locked on Windows: say so
+                kept.append(f"{data} could not be fully removed")
+        else:
+            kept.append(f"{data} kept (holds files older than the launch)")
     return kept
 
 

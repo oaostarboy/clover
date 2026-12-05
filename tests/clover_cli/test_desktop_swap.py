@@ -981,7 +981,10 @@ def test_windows_failed_start_leaves_a_host_entry_that_existed_before_exactly_as
     assert (data / "host.db").read_text() == "user data"
 
 
-def test_windows_failed_start_keeps_a_new_data_folder_that_holds_files(env, monkeypatch):
+def test_windows_failed_start_removes_the_host_data_the_failed_launch_created(env, monkeypatch):
+    """Win11 VM vm2: the new app's host writes clover.db, identity.json, token and
+    a default bot workspace into ~/.clover-desktop within seconds of launch. All of
+    it is the failed launch's own output, so it goes with the app."""
     run_key = _FakeRunKey()
     ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
     real = ctx
@@ -992,13 +995,68 @@ def test_windows_failed_start_keeps_a_new_data_folder_that_holds_files(env, monk
 
         def on_launch(proc):
             inner(proc)
-            (data / "keys.json").write_text("{}")
+            (data / "bots/b1/workspace").mkdir(parents=True)
+            (data / "bots/b1/workspace/.gitignore").write_text("x")
+            (data / "clover.db").write_text("db")
+            (data / "token").write_text("t")
         c.on_launch = on_launch
         return c
     r = ds.swap_desktop(mk())
     assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
-    assert (data / "keys.json").exists()  # in doubt: left alone
+    assert not data.exists()
     assert "CloverDesktopHost" not in run_key.values
+
+
+def test_windows_failed_start_keeps_a_new_data_folder_holding_anything_older_than_the_launch(env, monkeypatch):
+    """In doubt (a file in it predates the launch, e.g. put back by a sync tool), leave it."""
+    run_key = _FakeRunKey()
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    real = ctx
+
+    def mk():
+        c = real()
+        inner = c.on_launch
+
+        def on_launch(proc):
+            inner(proc)
+            f = data / "keys.json"
+            f.write_text("{}")
+            os.utime(f, (time.time() - 3600, time.time() - 3600))
+        c.on_launch = on_launch
+        return c
+    r = ds.swap_desktop(mk())
+    assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+    assert (data / "keys.json").exists()
+    assert "kept" in r.detail
+    assert "CloverDesktopHost" not in run_key.values
+
+
+def test_windows_failed_start_removes_the_new_app_window_data_it_created(env, monkeypatch):
+    """Same rule for the new app's own user-data folder (%APPDATA%\\Clover Desktop);
+    the OLD app's data (%APPDATA%\\Clover) is never touched."""
+    run_key = _FakeRunKey()
+    ctx, old_exe, start, desk, new_root, data = _failing_win(env, monkeypatch, run_key)
+    ud = env.tmp / "Roaming" / "Clover Desktop"
+    old_ud = env.tmp / "Roaming" / "Clover"
+    old_ud.mkdir(parents=True)
+    (old_ud / "settings.json").write_text("{}")
+    real = ctx
+
+    def mk():
+        c = real()
+        inner = c.on_launch
+
+        def on_launch(proc):
+            inner(proc)
+            (ud / "Local Storage").mkdir(parents=True)
+            (ud / "Preferences").write_text("{}")
+        c.on_launch = on_launch
+        return c
+    assert not ud.exists()
+    r = ds.swap_desktop(mk())
+    assert r.status == "kept_old" and r.detail.startswith("exited"), r.detail
+    assert not ud.exists()
+    assert (old_ud / "settings.json").read_text() == "{}"
 
 
 def test_linux_failed_start_removes_the_user_service_the_new_app_registered(env, monkeypatch):
