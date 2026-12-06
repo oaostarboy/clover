@@ -297,13 +297,24 @@ def test_new_app_fails_to_start_keeps_old(env):
         bad.close()
 
 
-def test_no_credential_keeps_old(env):
+def test_no_credential_private_release_keeps_old(env):
+    """Private repo, no sign-in: the release is invisible (404), old app stays, plain message."""
     rel_dir, _, entry, _ = _old_linux_app(env)
     r = ds.swap_desktop(env.ctx(token=None))
     assert r.status == "kept_old"
+    assert r.message == ds.MSG_NO_CREDENTIAL
     assert "\n" not in r.message
     assert rel_dir.exists() and entry.exists()
-    assert env.rel.requests == []  # never hit the server unauthenticated
+    assert all(auth is None for _, auth in env.rel.requests)  # never sent a made-up sign-in
+
+
+def test_no_credential_public_release_installs(env):
+    """Public repo: a computer with no GitHub sign-in still gets the new desktop app (Francis, Windows)."""
+    env.rel.require_auth = False
+    _old_linux_app(env)
+    r = ds.swap_desktop(env.ctx(token=None))
+    assert r.status == "installed", (r.status, r.message, r.detail)
+    assert env.rel.requests and all(auth is None for _, auth in env.rel.requests)
 
 
 def test_corrupted_package_refused(env):
