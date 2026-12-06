@@ -145,6 +145,7 @@ def test_pair_reply_runs_host_pair_json(tmp_path, monkeypatch):
     paths.binary.parent.mkdir(parents=True)
     paths.binary.write_text("#!/bin/sh\n"); paths.binary.chmod(0o755)
     (tmp_path / "SOUL.md").write_text("# Oracle\n\nI help.\n")
+    monkeypatch.setattr(ph, "_host_charm_name", lambda call=None: None)
     seen, approved = [], []
 
     def run(cmd, **kw):
@@ -158,9 +159,16 @@ def test_pair_reply_runs_host_pair_json(tmp_path, monkeypatch):
 
 
 def test_charm_name_fallback(tmp_path):
-    assert ph.charm_name(tmp_path) == "your assistant"
+    assert ph.charm_name(tmp_path, ask_host=False) == "your assistant"
     (tmp_path / "SOUL.md").write_text("- **Name:** Tentacle One — helper\n")
-    assert ph.charm_name(tmp_path) == "Tentacle One"
+    assert ph.charm_name(tmp_path, ask_host=False) == "Tentacle One"
+
+
+def test_charm_name_skips_file_headings_and_prefers_host(tmp_path):
+    (tmp_path / "SOUL.md").write_text("# SOUL.md\n\nName: Oracle\n")
+    assert ph.charm_name(tmp_path, ask_host=False) == "Oracle"
+    assert ph.charm_name(tmp_path, call=lambda m, **k: {"bots": [{"name": "Iris"}]}) == "Iris"
+    assert ph.charm_name(tmp_path, call=lambda m, **k: {"bots": [{"name": "A"}, {"name": "B"}]}) == "Oracle"
 
 
 # ── headless approval ──────────────────────────────────────────────────────
@@ -222,6 +230,7 @@ def test_pair_is_a_registered_command_with_connect_alias():
 # ── setup / uninstall (idempotent, no real systemd) ────────────────────────
 
 def test_setup_then_again_then_uninstall(tmp_path, monkeypatch):
+    monkeypatch.setattr(ph, "_host_charm_name", lambda call=None: None)
     monkeypatch.setattr(ph, "host_asset_name", lambda: "clover-host-linux-x64")
     monkeypatch.setattr(ph.shutil, "which", lambda n: f"/usr/bin/{n}" if n in ("systemctl", "loginctl") else None)
     paths = ph.HostPaths(home=tmp_path)
