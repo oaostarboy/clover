@@ -8497,6 +8497,7 @@ def _swap_to_prebuilt_desktop_fresh() -> bool:
             [sys.executable, "-m", "clover_cli.desktop_swap", "--from-update",
              "--project-root", str(_m().PROJECT_ROOT)],
             cwd=str(_m().PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
