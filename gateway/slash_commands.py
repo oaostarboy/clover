@@ -3046,59 +3046,17 @@ class GatewaySlashCommandsMixin:
         the single owner of personality state on every surface.
         """
         from gateway.run import _load_gateway_config
-        from clover_cli.personality import (
-            active_personality_name,
-            available_personalities,
-            describe_personality,
-            persist_personality,
-            prompt_text,
-            resolve_personality,
-        )
-
-        args = event.get_command_args().strip()
+        from clover_cli.chat_commands import PERSONALITY_UNCHANGED, personality_command
 
         try:
             config = _load_gateway_config()
         except Exception:
             config = {}
-        personalities = available_personalities(config)
-
-        if not args:
-            current = active_personality_name(config)
-            lines = [t("gateway.personality.header")]
-            lines.append(t("gateway.personality.none_option"))
-            for name, prompt in personalities.items():
-                marker = " ✓" if name == current else ""
-                lines.append(
-                    t(
-                        "gateway.personality.item",
-                        name=f"{name}{marker}",
-                        preview=describe_personality(prompt),
-                    )
-                )
-            lines.append(t("gateway.personality.usage"))
-            return "\n".join(lines)
-
-        try:
-            name, new_prompt = resolve_personality(args, config)
-        except ValueError:
-            available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
-            return t("gateway.personality.unknown", name=args.lower(), available=available)
-
-        # Persist the selection only — clover_cli.personality never writes
-        # agent.system_prompt (user-owned manual overlay).
-        if not persist_personality(name):
-            return t("gateway.personality.save_failed", error="config write failed")
-
-        if not name:
-            self._ephemeral_system_prompt = prompt_text(
-                cfg_get(config, "agent", "system_prompt", default="")
-            )
-            return t("gateway.personality.cleared")
-
-        # Update in-memory so it takes effect on the very next message.
-        self._ephemeral_system_prompt = new_prompt
-        return t("gateway.personality.set_to", name=name)
+        reply, new_prompt = personality_command(event.get_command_args(), config)
+        if new_prompt is not PERSONALITY_UNCHANGED:
+            # Update in-memory so it takes effect on the very next message.
+            self._ephemeral_system_prompt = new_prompt
+        return reply
 
     async def _handle_retry_command(self, event: MessageEvent) -> str:
         """Handle /retry command - re-send the last user message."""
@@ -4713,98 +4671,15 @@ class GatewaySlashCommandsMixin:
         new setting takes effect on the next message.
         """
         from gateway.run import _clover_home
-        from clover_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
-        from tools.memory_tool import load_on_disk_store
+        from clover_cli.chat_commands import skills_review
 
-        raw_args = event.get_command_args().strip()
-        args = raw_args.split() if raw_args else []
         session_key = self._session_key_for_source(event.source)
-        config_path = _clover_home / "config.yaml"
-
-        def _set_approval(enabled: bool):
-            # Write-back round-trip: raw read is correct (merged defaults must
-            # not be persisted back to the user's file).
-            from clover_cli.config import read_user_config_raw
-            user_config = read_user_config_raw(config_path)
-            user_config.setdefault("memory", {})["write_approval"] = bool(enabled)
-            atomic_config_write(config_path, user_config)
-            # New setting must take effect next message → drop cached agent.
-            self._evict_cached_agent(session_key)
-
-        # Apply approved writes against a fresh on-disk store (the gateway has
-        # no long-lived agent; the store persists to the same MEMORY/USER.md).
-        # load_on_disk_store() honors the user's configured char limits.
-        store = load_on_disk_store()
-
-        out = handle_pending_subcommand(
-            wa.MEMORY, args, memory_store=store, set_mode_fn=_set_approval,
+        # New setting must take effect next message → drop cached agent.
+        return skills_review(
+            event.get_command_args().strip(),
+            _clover_home / "config.yaml",
+            on_mode_change=lambda: self._evict_cached_agent(session_key),
         )
-        if out is None:
-            out = ("Unknown /memory subcommand. Use: pending, approve <id>, "
-                   "reject <id>, approval <on|off>.")
-        return out
-
-    async def _handle_skills_command(self, event: MessageEvent) -> str:
-        """Handle /skills on the gateway — pending skill-write review only.
-
-        The full skills hub (search/browse/install) stays CLI-only; this
-        handler covers the write-approval review surface (pending / approve /
-        reject / diff / approval) so a skill staged from a gateway session can
-        be reviewed from that same session. Gated by ``skills.write_approval``
-        via the CommandDef's ``gateway_config_gate``; also answers when staged
-        writes still exist after the gate was turned off (so they are never
-        stranded).
-
-        ``diff`` output is truncated for chat bubbles — the full diff lives in
-        the pending JSON file under ``~/.clover/pending/skills/``. (Note this is
-        the write-approval ``diff <id>``; the CLI also has an unrelated
-        ``clover skills diff <name>`` that diffs a bundled skill vs stock.)
-        """
-        from gateway.run import _clover_home
-        from clover_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
-
-        raw_args = event.get_command_args().strip()
-        args = raw_args.split() if raw_args else []
-        session_key = self._session_key_for_source(event.source)
-        config_path = _clover_home / "config.yaml"
-
-        gate_on = wa.write_approval_enabled(wa.SKILLS)
-        wants_toggle = bool(args) and args[0].lower() in {"approval", "mode"}
-        if not gate_on and not wants_toggle and wa.pending_count(wa.SKILLS) == 0:
-            return ("Skill write approval is off (skills.write_approval). "
-                    "Enable it with /skills approval on, then review staged "
-                    "writes here with /skills pending.")
-
-        def _set_approval(enabled: bool):
-            # Write-back round-trip: raw read is correct (merged defaults must
-            # not be persisted back to the user's file).
-            from clover_cli.config import read_user_config_raw
-            user_config = read_user_config_raw(config_path)
-            user_config.setdefault("skills", {})["write_approval"] = bool(enabled)
-            atomic_config_write(config_path, user_config)
-            # New setting must take effect next message → drop cached agent.
-            self._evict_cached_agent(session_key)
-
-        out = handle_pending_subcommand(
-            wa.SKILLS, args, set_mode_fn=_set_approval,
-        )
-        if out is None:
-            return ("Unknown /skills subcommand on this platform. Use: pending, "
-                    "approve <id>, reject <id>, diff <id>, approval <on|off>. "
-                    "(Search/install are CLI-only.)")
-
-        # Chat bubbles can't hold a full skill diff — truncate and point at
-        # the real review surface. (Note: `clover skills diff <name>` is a
-        # *different* command — it diffs a bundled skill against its stock
-        # version — so we point at the pending JSON file, not that command.)
-        if args and args[0].lower() == "diff" and len(out) > 3000:
-            pending_id = args[1] if len(args) > 1 else "<id>"
-            out = (out[:3000]
-                   + "\n… (truncated — full diff in "
-                     f"~/.clover/pending/skills/{pending_id}.json)")
-        return out
 
     async def _handle_fast_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /fast — mirror the CLI Priority Processing toggle in gateway chats.
@@ -6758,90 +6633,32 @@ class GatewaySlashCommandsMixin:
         is written to the session transcript out-of-band, so message
         alternation is preserved.
         """
-        loop = asyncio.get_running_loop()
-        try:
-            from agent.skill_commands import reload_skills
+        from clover_cli.chat_commands import reload_skills_report
 
-            result = await loop.run_in_executor(None, reload_skills)
-            added = result.get("added", [])      # [{"name", "description"}, ...]
-            removed = result.get("removed", [])  # [{"name", "description"}, ...]
-            total = result.get("total", 0)
-
-            # Let each connected adapter refresh any platform-side state
-            # that cached the skill list at startup. Today that's the
-            # Discord /skill autocomplete (registered once per connect);
-            # without this call, new skills stay invisible in the
-            # dropdown and deleted skills error out when clicked. Other
-            # adapters that don't override refresh_skill_group (Telegram's
-            # BotCommand menu, Slack subcommand map, etc.) are silently
-            # skipped — the in-process reload above is enough for them.
-            for adapter in list(self.adapters.values()):
-                refresh = getattr(adapter, "refresh_skill_group", None)
-                if not callable(refresh):
-                    continue
-                try:
-                    maybe = refresh()
-                    if inspect.isawaitable(maybe):
-                        await maybe
-                except Exception as exc:
-                    logger.warning(
-                        "Adapter %s refresh_skill_group raised: %s",
-                        getattr(adapter, "name", adapter), exc,
-                    )
-
-            lines = [t("gateway.reload_skills.header")]
-            if not added and not removed:
-                lines.append(t("gateway.reload_skills.no_new"))
-                lines.append(t("gateway.reload_skills.total", count=total))
-                return "\n".join(lines)
-
-            def _fmt_line(item: dict) -> str:
-                nm = item.get("name", "")
-                desc = item.get("description", "")
-                if desc:
-                    return t("gateway.reload_skills.item_with_desc", name=nm, desc=desc)
-                return t("gateway.reload_skills.item_no_desc", name=nm)
-
-            if added:
-                lines.append(t("gateway.reload_skills.added_header"))
-                for item in added:
-                    lines.append(_fmt_line(item))
-            if removed:
-                lines.append(t("gateway.reload_skills.removed_header"))
-                for item in removed:
-                    lines.append(_fmt_line(item))
-            lines.append(t("gateway.reload_skills.total", count=total))
-
-            # Queue the one-shot note for the next user turn in this session.
-            # Format matches how the system prompt renders pre-existing
-            # skills (``    - name: description``) so the model reads the
-            # diff in the same shape as its original skill catalog.
-            sections = ["[USER INITIATED SKILLS RELOAD:"]
-            if added:
-                sections.append("")
-                sections.append("Added Skills:")
-                for item in added:
-                    sections.append(_fmt_line(item))
-            if removed:
-                sections.append("")
-                sections.append("Removed Skills:")
-                for item in removed:
-                    sections.append(_fmt_line(item))
-            sections.append("")
-            sections.append("Use skills_list to see the updated catalog.]")
-            note = "\n".join(sections)
-
+        reply, note = await asyncio.get_running_loop().run_in_executor(None, reload_skills_report)
+        # Let each connected adapter refresh platform-side state that cached
+        # the skill list at startup (e.g. Discord /skill autocomplete).
+        for adapter in list(self.adapters.values()):
+            refresh = getattr(adapter, "refresh_skill_group", None)
+            if not callable(refresh):
+                continue
+            try:
+                maybe = refresh()
+                if inspect.isawaitable(maybe):
+                    await maybe
+            except Exception as exc:
+                logger.warning(
+                    "Adapter %s refresh_skill_group raised: %s",
+                    getattr(adapter, "name", adapter), exc,
+                )
+        # Queue the one-shot note for the next user turn in this session.
+        if note:
             session_key = self._session_key_for_source(event.source)
             if not hasattr(self, "_pending_skills_reload_notes"):
                 self._pending_skills_reload_notes = {}
             if session_key:
                 self._pending_skills_reload_notes[session_key] = note
-
-            return "\n".join(lines)
-
-        except Exception as e:
-            logger.warning("Skills reload failed: %s", e)
-            return t("gateway.reload_skills.failed", error=e)
+        return reply
 
     async def _handle_bundles_command(self, event: MessageEvent) -> str:
         """Handle /bundles — list installed skill bundles.
@@ -7161,7 +6978,6 @@ class GatewaySlashCommandsMixin:
         if self._is_stale_offline_command(event):
             return self._stale_offline_command_reply(action)
         from datetime import datetime
-        from clover_cli.config import is_managed, format_managed_message
 
         # Block non-messaging platforms (API server, webhooks, ACP)
         platform = event.source.platform
@@ -7176,47 +6992,14 @@ class GatewaySlashCommandsMixin:
             except Exception:
                 return t("gateway.update.platform_not_messaging")
 
-        if action == "update" and is_managed():
-            return f"✗ {format_managed_message('update Clover')}"
+        # Managed-install refusal + read-only pre-check (clover_cli.update_preflight),
+        # shared with app chats: BEFORE anything is written or spawned. `/update
+        # check` only reports. The spawned updater re-runs the same checks.
+        from clover_cli.chat_commands import spawn_update, update_precheck
 
-        # Read-only pre-check (clover_cli.update_preflight) BEFORE anything is
-        # written or spawned: when this install can't update, say why in one
-        # message and leave everything exactly as it is. `/update check` only
-        # reports. The spawned updater re-runs the same checks (and prints any
-        # warnings into the streamed output), so a pass here changes nothing
-        # about the normal flow or its messages.
-        if action == "update":
-            try:
-                from clover_cli import update_preflight as _preflight
-
-                _check_only = _preflight.chat_check_requested(event.get_command_args())
-                _pf_settings = _preflight.preflight_settings()
-                if _check_only or _pf_settings.get("enabled", True):
-                    _pf_report = await asyncio.get_running_loop().run_in_executor(
-                        None,
-                        lambda: _preflight.run_update_preflight(
-                            gateway_mode=True, settings=_pf_settings
-                        ),
-                    )
-                    if _check_only:
-                        return _preflight.format_chat_report(_pf_report)
-                    if not _pf_report.blocked:
-                        logger.info(
-                            "Update pre-check passed in %.1fs (warnings: %s)",
-                            _pf_report.duration_s,
-                            ",".join(_pf_report.codes("warn")) or "none",
-                        )
-                    if _pf_report.blocked:
-                        logger.info(
-                            "/update refused by pre-check: %s",
-                            ",".join(_pf_report.codes("block")),
-                        )
-                        _preflight.record_block_receipt(_pf_report)
-                        return _preflight.format_chat_block(_pf_report)
-            except Exception as _pf_exc:
-                # The pre-check can only ever stop an update with positive
-                # evidence; if it cannot run, the update proceeds as before.
-                logger.warning("Update pre-check could not run: %s", _pf_exc)
+        _pre = await update_precheck(event.get_command_args(), action)
+        if _pre is not None:
+            return _pre
 
         # No .git guard: the spawned `clover update` adopts a copied/zipped
         # (non-git) install into git before updating.
@@ -7255,125 +7038,11 @@ class GatewaySlashCommandsMixin:
         _tmp_pending.replace(pending_path)
         exit_code_path.unlink(missing_ok=True)
 
-        # Spawn `clover update --gateway` detached so it survives gateway restart.
-        # --gateway enables file-based IPC for interactive prompts (stash
-        # restore, config migration) so the gateway can forward them to the
-        # user instead of silently skipping them.
-        # Use setsid for portable session detach (works under system services
-        # where systemd-run --user fails due to missing D-Bus session).
-        # PYTHONUNBUFFERED ensures output is flushed line-by-line so the
-        # gateway can stream it to the messenger in near-real-time.
-        # Spawn `clover update --gateway` detached so it survives gateway restart.
-        # --gateway enables file-based IPC for interactive prompts (stash
-        # restore, config migration) so the gateway can forward them to the
-        # user instead of silently skipping them.
-        # Use setsid for portable session detach (works under system services
-        # where systemd-run --user fails due to missing D-Bus session).
-        # PYTHONUNBUFFERED ensures output is flushed line-by-line so the
-        # gateway can stream it to the messenger in near-real-time.
-        #
-        # Windows: no bash/setsid chain.  Run `clover update --gateway`
-        # directly via sys.executable; redirect stdout/stderr to the same
-        # output files via Popen file handles; write the exit code in a
-        # follow-up write.  A tiny Python watcher would be cleaner but
-        # we're already inside gateway/run.py's update path which is async,
-        # so the simplest correct thing is: launch an inline Python helper
-        # that runs the command and writes both outputs.
-        from clover_cli.update_contract import drop_update_handoff_env
-
-        # A gateway relaunched by an update's hand-off child inherits that
-        # child's CLOVER_UPDATE_REEXEC; this updater is a fresh run.
-        spawn_env = drop_update_handoff_env(dict(os.environ))
+        # Spawn `clover update --gateway` detached (shared with app chats) so it
+        # survives the gateway restart; --gateway enables the file-based prompt
+        # IPC this watcher forwards to the user.
         try:
-            if sys.platform == "win32":
-                import textwrap
-                from clover_cli._subprocess_compat import windows_detach_popen_kwargs
-
-                # Invoke the updater as a module under this interpreter rather
-                # than through clover_cmd (venv\Scripts\clover.exe): the shim
-                # launcher holds its own file open for the whole run, and the
-                # update has to replace it. Going through python.exe maps no
-                # shim, so the entry points can be rewritten freely.
-                helper = textwrap.dedent(
-                    """
-                    import os, subprocess, sys
-                    output_path = sys.argv[1]
-                    exit_code_path = sys.argv[2]
-                    cmd = sys.argv[3:]
-                    env = dict(os.environ)
-                    env["PYTHONUNBUFFERED"] = "1"
-                    with open(output_path, "wb") as f:
-                        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
-                        rc = proc.wait(timeout=3600)
-                    with open(exit_code_path, "w", encoding="utf-8") as f:
-                        f.write(str(rc))
-                    """
-                ).strip()
-                _update_argv = [
-                    sys.executable, "-c", helper,
-                    str(output_path), str(exit_code_path),
-                    sys.executable, "-m", "clover_cli.main",
-                    action, *( ["--gateway"] if action == "update" else [] ),
-                ]
-                try:
-                    subprocess.Popen(
-                        _update_argv,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        env=spawn_env,
-                        **windows_detach_popen_kwargs(),
-                        stdin=subprocess.DEVNULL,
-                    )
-                except OSError:
-                    # A job that refuses CREATE_BREAKAWAY_FROM_JOB fails the
-                    # spawn with access denied; the rest of the detach
-                    # still keeps the updater alive across the gateway stop.
-                    from clover_cli._subprocess_compat import (
-                        windows_detach_flags_without_breakaway,
-                    )
-
-                    subprocess.Popen(
-                        _update_argv,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        env=spawn_env,
-                        creationflags=windows_detach_flags_without_breakaway(),
-                        stdin=subprocess.DEVNULL,
-                    )
-            else:
-                clover_cmd_str = " ".join(shlex.quote(part) for part in clover_cmd)
-                update_cmd = (
-                    f"PYTHONUNBUFFERED=1 {clover_cmd_str} {action}"
-                    + (" --gateway" if action == "update" else "")
-                    + f" > {shlex.quote(str(output_path))} 2>&1; "
-                    # Avoid `status=$?`: `status` is a read-only special parameter
-                    # in zsh, and this command string is copied/reused in macOS/zsh
-                    # operator wrappers. Keep the template zsh-safe even though this
-                    # specific subprocess currently runs under bash.
-                    f"rc=$?; printf '%s' \"$rc\" > {shlex.quote(str(exit_code_path))}"
-                )
-                setsid_bin = shutil.which("setsid")
-                if setsid_bin:
-                    # Preferred: setsid creates a new session, fully detached
-                    spawn_argv = [setsid_bin, "bash", "-c", update_cmd]
-                else:
-                    # Fallback: start_new_session=True calls os.setsid() in child
-                    spawn_argv = ["bash", "-c", update_cmd]
-                # A new session is still inside the gateway unit's cgroup, and
-                # the updater restarts that unit (KillMode=mixed SIGKILLs the
-                # cgroup).  Under a Linux *user* unit, start it in its own
-                # transient scope; elsewhere this returns the argv unchanged.
-                from clover_cli.update_contract import escape_gateway_cgroup
-
-                spawn_argv, spawn_env = escape_gateway_cgroup(spawn_argv, spawn_env)
-                subprocess.Popen(
-                    spawn_argv,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env=spawn_env,
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                )
+            spawn_update(_clover_home, action, clover_cmd=clover_cmd)
         except Exception as e:
             pending_path.unlink(missing_ok=True)
             exit_code_path.unlink(missing_ok=True)

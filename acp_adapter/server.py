@@ -79,6 +79,7 @@ from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
 )
+from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from tools.approval import (
     reset_clover_interactive_context,
@@ -609,6 +610,20 @@ class CloverACPAgent(acp.Agent):
         "steer": "Inject guidance into the currently running agent turn",
         "queue": "Queue a prompt to run after the current turn finishes",
         "version": "Show Clover version",
+        "status": "Show session, model and context info",
+        "usage": "Show token usage and account limits",
+        "stop": "Stop the running turn",
+        "retry": "Send your last message again",
+        "undo": "Back up N turns (default 1)",
+        "personality": "List or set a personality",
+        "reasoning": "Show or set reasoning effort",
+        "skills": "Review pending skill changes",
+        "reload-skills": "Look for newly added or removed skills",
+        "proactive": "Turn proactive features on or off",
+        "cron": "List scheduled jobs",
+        "pair": "Get a link that adds this assistant to the Clover app",
+        "update": "Update Clover to the latest version",
+        "repair": "Check and fix a broken install",
     }
 
     _ADVERTISED_COMMANDS = (
@@ -651,7 +666,31 @@ class CloverACPAgent(acp.Agent):
             "name": "version",
             "description": "Show Clover version",
         },
+        {"name": "status", "description": "Show session, model and context info"},
+        {"name": "usage", "description": "Show token usage and account limits"},
+        {"name": "stop", "description": "Stop the running turn"},
+        {"name": "retry", "description": "Send your last message again"},
+        {"name": "undo", "description": "Back up N turns (default 1)", "input_hint": "number of turns"},
+        {"name": "personality", "description": "List or set a personality", "input_hint": "personality name or none"},
+        {"name": "reasoning", "description": "Show or set reasoning effort", "input_hint": "low, medium, high or --global"},
+        {"name": "skills", "description": "Review pending skill changes", "input_hint": "pending, approve <id>, reject <id>"},
+        {"name": "reload-skills", "description": "Look for newly added or removed skills"},
+        {"name": "proactive", "description": "Turn proactive features on or off", "input_hint": "on, off or status"},
+        {"name": "cron", "description": "List scheduled jobs"},
+        {"name": "pair", "description": "Get a link that adds this assistant to the Clover app"},
+        {"name": "update", "description": "Update Clover to the latest version", "input_hint": "check to only run the pre-check"},
+        {"name": "repair", "description": "Check and fix a broken install"},
     )
+
+    # Aliases typed in chat that map onto an advertised command.
+    _COMMAND_ALIASES = {
+        "connect": "pair",
+        "reload_skills": "reload-skills",
+        "ctx": "context",
+        "compact": "compress",
+        "q": "queue",
+        "v": "version",
+    }
 
     _EDIT_APPROVAL_POLICY_CONFIG_ID = "edit_approval_policy"
     _EDIT_APPROVAL_POLICY_DEFAULT = "ask"
@@ -1948,6 +1987,33 @@ class CloverACPAgent(acp.Agent):
         # send the whole multimodal prompt to the agent instead of treating it as
         # an ACP command.
         if text_only_prompt and isinstance(user_content, str) and user_text.startswith("/"):
+            _cmd = self._slash_name(user_text)
+            if _cmd in ("update", "repair"):
+                async def _send(chunk: str) -> None:
+                    if self._conn:
+                        await self._conn.session_update(
+                            session_id, acp.update_agent_message_text(chunk)
+                        )
+
+                await self._run_update_command(user_text, state, _send)
+                return PromptResponse(stop_reason="end_turn")
+            if _cmd == "retry":
+                retry_text = self._take_last_user_turn(state)
+                if retry_text is None:
+                    if self._conn:
+                        await self._conn.session_update(
+                            session_id,
+                            acp.update_agent_message_text(t("gateway.retry.no_previous")),
+                        )
+                    return PromptResponse(stop_reason="end_turn")
+                if self._conn:
+                    await self._conn.session_update(
+                        session_id, acp.update_user_message_text(retry_text)
+                    )
+                return await self.prompt(
+                    prompt=[TextContentBlock(type="text", text=retry_text)],
+                    session_id=session_id,
+                )
             response_text = self._handle_slash_command(user_text, state)
             if response_text is not None:
                 if self._conn:
@@ -2368,10 +2434,21 @@ class CloverACPAgent(acp.Agent):
         to the LLM (the user may have typed ``/something`` as prose).
         """
         parts = text.split(maxsplit=1)
-        cmd = parts[0].lstrip("/").lower()
+        cmd = self._slash_name(text)
         args = parts[1].strip() if len(parts) > 1 else ""
 
         handler = {
+            "status": self._cmd_status,
+            "usage": self._cmd_usage,
+            "stop": self._cmd_stop,
+            "undo": self._cmd_undo,
+            "personality": self._cmd_personality,
+            "reasoning": self._cmd_reasoning,
+            "skills": self._cmd_skills,
+            "reload-skills": self._cmd_reload_skills,
+            "proactive": self._cmd_proactive,
+            "cron": self._cmd_cron,
+            "pair": self._cmd_pair,
             "help": self._cmd_help,
             "model": self._cmd_model,
             "tools": self._cmd_tools,
@@ -2660,6 +2737,316 @@ class CloverACPAgent(acp.Agent):
 
     def _cmd_version(self, args: str, state: SessionState) -> str:
         return f"Clover Cognition v{CLOVER_VERSION}"
+
+    # ---- Commands shared with the messaging gateway ---------------------------
+    # App chats reach `clover acp` only from devices the host has paired, and
+    # the host runs as the computer owner, so the person here is the owner:
+    # owner-only commands (/pair, /update) run without the gateway's
+    # messenger allowlist check. See clover_cli/chat_commands.py.
+
+    @classmethod
+    def _slash_name(cls, text: str) -> str:
+        parts = text.split(maxsplit=1)
+        cmd = parts[0].lstrip("/").lower() if parts else ""
+        return cls._COMMAND_ALIASES.get(cmd, cmd)
+
+    def _cmd_pair(self, args: str, state: SessionState) -> str:
+        from clover_cli import phone_host
+        from clover_constants import get_clover_home
+
+        return phone_host.pair_reply(get_clover_home())
+
+    def _cmd_status(self, args: str, state: SessionState) -> str:
+        agent = state.agent
+        provider = getattr(agent, "provider", None) or "unknown"
+        with state.runtime_lock:
+            queued = len(state.queued_prompts)
+        user_turns = sum(1 for m in state.history if m.get("role") == "user")
+        lines = [
+            f"Clover v{CLOVER_VERSION}",
+            f"Session: {state.session_id}",
+            f"Model: {state.model or getattr(agent, 'model', '') or 'default'} ({provider})",
+            f"Working directory: {state.cwd}",
+            f"Messages: {len(state.history)} ({user_turns} from you)",
+            f"Running: {'yes' if state.is_running else 'no'}; queued: {queued}",
+        ]
+        total = getattr(agent, "session_total_tokens", None)
+        if isinstance(total, int) and total:
+            lines.append(f"Tokens this session: {total:,}")
+        return "\n".join(lines)
+
+    def _cmd_usage(self, args: str, state: SessionState) -> str:
+        from agent.account_usage import fetch_account_usage, render_account_usage_lines
+
+        agent = state.agent
+        lines: list[str] = []
+        calls = getattr(agent, "session_api_calls", 0)
+        if isinstance(calls, int) and calls > 0:
+            lines.append(t("gateway.usage.header_session"))
+            lines.append(t("gateway.usage.label_model", model=getattr(agent, "model", state.model)))
+            lines.append(t("gateway.usage.label_input_tokens", count=f"{getattr(agent, 'session_input_tokens', 0) or 0:,}"))
+            lines.append(t("gateway.usage.label_output_tokens", count=f"{getattr(agent, 'session_output_tokens', 0) or 0:,}"))
+            lines.append(t("gateway.usage.label_total", count=f"{getattr(agent, 'session_total_tokens', 0) or 0:,}"))
+            lines.append(t("gateway.usage.label_api_calls", count=calls))
+        else:
+            from agent.model_metadata import estimate_messages_tokens_rough
+
+            msgs = [m for m in state.history if m.get("role") in {"user", "assistant"} and m.get("content")]
+            lines.append(t("gateway.usage.header_session_info"))
+            lines.append(t("gateway.usage.label_messages", count=len(msgs)))
+            lines.append(t("gateway.usage.label_estimated_context", count=f"{estimate_messages_tokens_rough(msgs):,}"))
+        provider = getattr(agent, "provider", None)
+        if isinstance(provider, str) and provider:
+            try:
+                snapshot = fetch_account_usage(
+                    provider,
+                    base_url=getattr(agent, "base_url", None),
+                    api_key=getattr(agent, "api_key", None),
+                )
+            except Exception:
+                snapshot = None
+            if snapshot:
+                lines.append("")
+                lines.extend(render_account_usage_lines(snapshot, markdown=True))
+        return "\n".join(lines)
+
+    def _cmd_stop(self, args: str, state: SessionState) -> str:
+        with state.runtime_lock:
+            running = state.is_running
+            state.queued_prompts.clear()
+            if running and state.cancel_event:
+                if state.current_prompt_text:
+                    state.interrupted_prompt_text = state.current_prompt_text
+                state.cancel_event.set()
+                try:
+                    request_hard_interrupt(state.agent)
+                except Exception:
+                    logger.debug("ACP /stop interrupt failed", exc_info=True)
+        return "⏹ Stopped the running turn." if running else "Nothing is running."
+
+    def _rewind_history(self, state: SessionState, n: int) -> Optional[dict]:
+        """Drop the last ``n`` user turns from history and the DB (active rows)."""
+        user_idx = [i for i, m in enumerate(state.history) if m.get("role") == "user"]
+        if not user_idx:
+            return None
+        n = min(max(n, 1), len(user_idx))
+        cut = user_idx[-n]
+        content = state.history[cut].get("content") or ""
+        if isinstance(content, list):
+            content = "\n".join(
+                p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+            )
+        removed = len(state.history) - cut
+        del state.history[cut:]
+        db = self.session_manager._get_db()
+        if db is not None:
+            try:
+                db.replace_messages(
+                    state.session_id, state.history, active_only=True, archive_dropped=True
+                )
+            except Exception:
+                logger.warning("ACP rewind persist failed for %s", state.session_id, exc_info=True)
+        return {"turns": n, "count": removed, "text": str(content)}
+
+    def _take_last_user_turn(self, state: SessionState) -> Optional[str]:
+        if state.is_running:
+            return None
+        result = self._rewind_history(state, 1)
+        return result["text"] if result and result["text"].strip() else None
+
+    def _cmd_undo(self, args: str, state: SessionState) -> str:
+        n = 1
+        if args:
+            try:
+                n = int(args.split()[0])
+            except ValueError:
+                return t("gateway.undo.invalid_count", arg=args.split()[0])
+        if state.is_running:
+            return "Wait for the running turn to finish, or /stop it first."
+        result = self._rewind_history(state, n)
+        if result is None:
+            return t("gateway.undo.nothing")
+        text = result["text"]
+        preview = text[:200] + "..." if len(text) > 200 else text
+        return t("gateway.undo.removed", turns=result["turns"], count=result["count"], preview=preview)
+
+    def _cmd_personality(self, args: str, state: SessionState) -> str:
+        from clover_cli.chat_commands import PERSONALITY_UNCHANGED, personality_command
+        from clover_cli.config import load_config
+
+        try:
+            config = load_config()
+        except Exception:
+            config = {}
+        reply, new_prompt = personality_command(args, config)
+        if new_prompt is not PERSONALITY_UNCHANGED:
+            try:
+                state.agent.ephemeral_system_prompt = new_prompt
+            except Exception:
+                pass
+        return reply
+
+    def _cmd_reasoning(self, args: str, state: SessionState) -> str:
+        from clover_constants import parse_reasoning_effort
+
+        words = [w for w in args.lower().split() if w]
+        persist = any(w.lstrip("-–—") == "global" for w in words)
+        words = [w for w in words if w.lstrip("-–—") != "global"]
+        if not words:
+            rc = getattr(state.agent, "reasoning_config", None)
+            if not isinstance(rc, dict):
+                level = "default"
+            elif rc.get("enabled") is False:
+                level = "none"
+            else:
+                level = rc.get("effort", "medium")
+            return f"Reasoning effort: {level}\nUsage: /reasoning <none|low|medium|high|xhigh> [--global]"
+        value = words[0]
+        parsed = parse_reasoning_effort(value)
+        if parsed is None:
+            return t("gateway.reasoning.unknown_arg", arg=value)
+        state.agent.reasoning_config = parsed
+        if persist:
+            from clover_cli.config import atomic_config_write, get_config_path, read_user_config_raw
+
+            path = get_config_path()
+            raw = read_user_config_raw(path)
+            raw.setdefault("agent", {})["reasoning_effort"] = value
+            atomic_config_write(path, raw)
+            return t("gateway.reasoning.set_global", effort=value)
+        return t("gateway.reasoning.set_session", effort=value)
+
+    def _cmd_skills(self, args: str, state: SessionState) -> str:
+        from clover_cli.chat_commands import skills_review
+        from clover_cli.config import get_config_path
+
+        return skills_review(args, get_config_path())
+
+    def _cmd_reload_skills(self, args: str, state: SessionState) -> str:
+        from clover_cli.chat_commands import reload_skills_report
+
+        # The agent finds skills at run time (skills_list / skill_view), so the
+        # gateway's one-shot next-turn note is not needed here.
+        reply, _note = reload_skills_report()
+        return reply
+
+    def _cmd_proactive(self, args: str, state: SessionState) -> str:
+        from clover_cli.proactive import proactive_command
+
+        return proactive_command(args, can_change=True)
+
+    def _cmd_cron(self, args: str, state: SessionState) -> str:
+        from clover_cli.chat_commands import cron_list_text
+
+        return cron_list_text()
+
+    async def _run_update_command(
+        self,
+        text: str,
+        state: SessionState,
+        send,
+        *,
+        poll_interval: float = 2.0,
+        stream_interval: float = 4.0,
+        timeout: float = 1800.0,
+    ) -> None:
+        """/update and /repair: the gateway's pre-check and detached updater,
+        with its output streamed into this reply like Telegram's.
+
+        The updater runs detached, so it survives this `clover acp` process
+        being restarted by the update (the host starts a fresh one)."""
+        from clover_cli import chat_commands
+        from clover_constants import get_clover_home
+        from tools.ansi_strip import strip_ansi
+
+        parts = text.split(maxsplit=1)
+        action = self._slash_name(text)
+        args = parts[1].strip() if len(parts) > 1 else ""
+        pre = await chat_commands.update_precheck(args, action)
+        if pre is not None:
+            await send(pre)
+            return
+        home = get_clover_home()
+        try:
+            err = await asyncio.to_thread(chat_commands.spawn_update, home, action)
+        except Exception as exc:
+            err = t("gateway.update.start_failed", error=exc)
+        if err:
+            await send(err)
+            return
+        await send(
+            "Checking and safely repairing Clover…\n"
+            if action == "repair"
+            else t("gateway.update.starting") + "\n"
+        )
+        output_path = home / chat_commands.UPDATE_OUTPUT
+        exit_path = home / chat_commands.UPDATE_EXIT_CODE
+        prompt_path = home / chat_commands.UPDATE_PROMPT
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        offset = 0
+        buffer = ""
+        last_flush = loop.time()
+
+        def _read() -> str:
+            nonlocal offset
+            try:
+                data = output_path.read_bytes()
+            except OSError:
+                return ""
+            if len(data) <= offset:
+                return ""
+            chunk = data[offset:].decode("utf-8", errors="replace")
+            offset = len(data)
+            return chunk
+
+        async def _flush() -> None:
+            nonlocal buffer, last_flush
+            clean = strip_ansi(buffer).strip()
+            buffer = ""
+            last_flush = loop.time()
+            if clean:
+                await send(f"```\n{clean}\n```\n")
+
+        while loop.time() < deadline:
+            if exit_path.exists():
+                buffer += _read()
+                await _flush()
+                try:
+                    from clover_cli.update_contract import parse_update_exit_code
+
+                    code = parse_update_exit_code(exit_path.read_text(encoding="utf-8"), home, ())
+                except Exception:
+                    code = 1
+                if action == "repair":
+                    await send("Repair finished." if code == 0 else "Repair failed. Run clover doctor.")
+                else:
+                    await send(
+                        "✅ Clover update finished."
+                        if code == 0
+                        else f"❌ Clover update failed (exit code {code})."
+                    )
+                exit_path.unlink(missing_ok=True)
+                return
+            if prompt_path.exists():
+                # Nobody can answer in this reply; the updater takes its
+                # default after its own timeout. Answer with the default now.
+                try:
+                    import json as _json
+
+                    payload = _json.loads(prompt_path.read_text(encoding="utf-8"))
+                    (home / chat_commands.UPDATE_RESPONSE).write_text(
+                        str(payload.get("default", "")), encoding="utf-8"
+                    )
+                    await send(f"(answered with the default: {payload.get('prompt', '')[:200]})\n")
+                except Exception:
+                    pass
+            buffer += _read()
+            if buffer.strip() and loop.time() - last_flush >= stream_interval:
+                await _flush()
+            await asyncio.sleep(poll_interval)
+        await _flush()
+        await send("The update is still running; ask /version in a few minutes to see the result.")
 
     # ---- Model switching (ACP protocol method) -------------------------------
 
