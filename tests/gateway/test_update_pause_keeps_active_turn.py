@@ -1,4 +1,4 @@
-"""D5 (Emilio's Windows report): an update pause must not amputate a running turn.
+"""D5 (a user's Windows report): an update pause must not amputate a running turn.
 
 The updater's socket ``pause-for-update`` deferred the restart until the
 active turn finished, but the planned-stop marker it wrote a millisecond
@@ -24,7 +24,7 @@ def _runner_with_active_turn(cap: float):
     runner, _adapter = make_restart_runner()
     runner.stop = AsyncMock()  # the restart's own stop(restart=True)
     runner._restart_after_turn_timeout = cap
-    runner._restart_drain_timeout = 0.0  # the shipped default on Emilio's install
+    runner._restart_drain_timeout = 0.0  # the shipped default on a user's install
     runner._interrupt_running_agents = MagicMock()
     runner._running_agents[SESSION] = MagicMock()
     return runner

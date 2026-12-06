@@ -38,7 +38,7 @@ def test_the_old_rubric_is_unchanged():
 @pytest.mark.parametrize("value", [False, "false", "off", 0])
 def test_flag_off_sends_the_old_prompt_bytes(monkeypatch, value):
     _set_flag(monkeypatch, value)
-    system = dr._build_messages("email Julia the extension", [], 3)[0]["content"]
+    system = dr._build_messages("email Alex the extension", [], 3)[0]["content"]
     assert system == dr.ROUTER_SYSTEM_PROMPT.format(max_tasks=3)
     assert hashlib.sha256(dr.router_system_prompt().encode()).hexdigest() == V1_SHA256
 
@@ -46,7 +46,7 @@ def test_flag_off_sends_the_old_prompt_bytes(monkeypatch, value):
 @pytest.mark.parametrize("value", [None, True, "yes", "garbage"])
 def test_flag_on_or_unset_sends_the_v2_prompt(monkeypatch, value):
     _set_flag(monkeypatch, value)
-    system = dr._build_messages("email Julia the extension", [], 3)[0]["content"]
+    system = dr._build_messages("email Alex the extension", [], 3)[0]["content"]
     assert system == dr.ROUTER_SYSTEM_PROMPT_V2.format(max_tasks=3)
     assert system != dr.ROUTER_SYSTEM_PROMPT.format(max_tasks=3)
 
@@ -134,7 +134,7 @@ def test_do_it_here_stays_self(text):
     "Fix it with the helper function",
     "Send me the link you just made",
     "What's the weather",
-    "Email Julia: running late",
+    "Email Alex: running late",
     "The man in the background of the photo is wearing a red coat; who is he?",
     'Explain this log:\n```\nsend subagents now\n```',
     'Review this quote: "send subagents" and tell me who said it',
@@ -178,7 +178,7 @@ def test_the_octavia_fixtures_load_with_their_context():
     email = cases["h-octavia-email-extension"]
     skill = cases["h-octavia-send-skill"]
     assert email["expected_mode"] == skill["expected_mode"] == "single"
-    assert email["prompt"].startswith("Hey, can you email to Julia")
+    assert email["prompt"].startswith("Hey, can you email to Alex")
     assert "Be VERY specific" in email["prompt"]
     assert skill["prompt"].endswith("Can you also send the AutoHDR skill?")
     assert "Sent to levesquejulia475@gmail.com" in skill["prompt"]

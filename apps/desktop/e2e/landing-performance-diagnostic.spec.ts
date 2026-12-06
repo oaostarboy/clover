@@ -58,7 +58,7 @@ test('measure landing animation main-thread cost against static baseline', async
       const delta = (name: string) => (after.metrics.find(m=>m.name===name)?.value ?? 0)-(before.metrics.find(m=>m.name===name)?.value ?? 0)
       results.push({phase,...frames,renderedFrames,inputP95,taskSeconds:delta('TaskDuration'),scriptSeconds:delta('ScriptDuration')})
     }
-    writeFileSync('/home/starboy/Projects/clover-desktop-setup/landing-performance-after-worker.json', JSON.stringify({gpu,results},null,2))
+    writeFileSync(process.env.CLOVER_PERF_PROOF ?? 'landing-performance-after-worker.json', JSON.stringify({gpu,results},null,2))
     const animated = results[1] as {longTasks:number}
     expect(animated.longTasks, 'ambient animation must not repeatedly block input with >50ms tasks').toBeLessThanOrEqual(1)
     const host = page.locator('[data-landing-botanical]').locator('..')

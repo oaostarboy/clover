@@ -309,7 +309,7 @@ def test_no_credential_private_release_keeps_old(env):
 
 
 def test_no_credential_public_release_installs(env):
-    """Public repo: a computer with no GitHub sign-in still gets the new desktop app (Francis, Windows)."""
+    """Public repo: a computer with no GitHub sign-in still gets the new desktop app (Windows)."""
     env.rel.require_auth = False
     _old_linux_app(env)
     r = ds.swap_desktop(env.ctx(token=None))

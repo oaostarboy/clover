@@ -31,12 +31,12 @@ pytestmark = pytest.mark.real_delegation_router
 
 REQUEST = 'Email the existing recipient the AutoHDR extension with the instructions I gave you.'
 OPENER = "on it, I'm passing the rest of the email to a subagent, it's pulling the recipient and the instructions together"
-BULLETS = ('- The existing recipient is Julia <julia@example.com>, from the HDR plugin thread.\n'
+BULLETS = ('- The existing recipient is Alex <alex@example.com>, from the HDR plugin thread.\n'
            '- All 26 source files were read; the instructions are in notes-07.\n'
            '- Still to do: write and send the email.')
 HISTORY = [
     {'role': 'user', 'content': 'Who did I email about the HDR plugin last week?'},
-    {'role': 'assistant', 'content': 'You emailed Julia <julia@example.com> on Tuesday about the HDR plugin.'},
+    {'role': 'assistant', 'content': 'You emailed Alex <alex@example.com> on Tuesday about the HDR plugin.'},
 ]
 
 
@@ -93,12 +93,12 @@ def test_the_notes_hold_all_26_results_and_the_earlier_turns(provider, aux, tmp_
     assert 'NOTE-27-START' not in notes, 'the refused 27th call never ran'
     assert notes.count('### ') == 26
     assert 'Who did I email about the HDR plugin last week?' in notes
-    assert 'You emailed Julia <julia@example.com> on Tuesday' in notes
+    assert 'You emailed Alex <alex@example.com> on Tuesday' in notes
     assert REQUEST in notes
     assert oct(os.stat(path).st_mode & 0o777) == '0o600'
 
     assert 'Full handoff notes (read this first): ' + path in context
-    assert 'The existing recipient is Julia' in context and 'Still to do: write and send the email' in context
+    assert 'The existing recipient is Alex' in context and 'Still to do: write and send the email' in context
     assert len(context) <= 7800
     _wait_started(children, 1)
     assert path in children[0]['system'] + str(children[0]['user'])

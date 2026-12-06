@@ -34,7 +34,7 @@ from tests.agent.test_router_backstop import (  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.real_delegation_router
 
-REQUEST = 'Email Julia the extension, with the instructions I gave you.'
+REQUEST = 'Email Alex the extension, with the instructions I gave you.'
 DIRECT = dr.Verdict(mode='direct', tasks=(), reason='one send after a quick look')
 SETTINGS = dr.RouterSettings(enabled=True, timeout_seconds=5.0)  # shipped direct defaults
 
@@ -241,7 +241,7 @@ def test_disabled_is_todays_behaviour(tmp_path, children, dispatches, clock):
 
 
 @pytest.mark.parametrize('message', [
-    'Do it yourself: email Julia the extension.',
+    'Do it yourself: email Alex the extension.',
     'do this yourself please, check all the files',
 ])
 def test_an_explicit_self_request_is_never_handed_off(tmp_path, children, dispatches, clock, message):
@@ -503,7 +503,7 @@ def test_the_ack_is_the_normal_handoff_summary_and_says_nothing_about_limits(
     assert directive is not None and directive.reason == rb.EXIT_REASON
     text = directive.text
     assert '\U0001f504 ' in text
-    assert 'emailing Julia the extension' in text, 'the card names the job, not a placeholder'
+    assert 'emailing Alex the extension' in text, 'the card names the job, not a placeholder'
     assert 'taking over the rest of your request' not in text
     assert REQUEST not in text, 'the task text is never pasted into the ack'
     refusal = rb._verdict_for(rb._state(agent), 'write_file').block_message
@@ -525,7 +525,7 @@ def test_the_dispatch_carries_the_handoff_summary(tmp_path, children, dispatches
     st = rb._state(agent)
     assert sent == rb._runtime_handoff(st.verdict, st.user_message, agent=agent, history=st.history)
     (receipt,) = rb.turn_receipts(agent)
-    assert receipt.summary and 'emailing Julia the extension' in receipt.summary
+    assert receipt.summary and 'emailing Alex the extension' in receipt.summary
 
 
 # ── scope: the router's, unchanged ─────────────────────────────────────────

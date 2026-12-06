@@ -10,15 +10,15 @@ import sys
 
 import pytest
 
-sys.path.insert(0, "/home/starboy/Projects/clover-c1-build/clover-c1")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
 
 
 GATEWAY_ARGV = (
-    r"C:\Users\Francis\AppData\Local\clover\clover-c1\venv\Scripts\python.exe "
+    r"C:\Users\Sam\AppData\Local\clover\clover-c1\venv\Scripts\python.exe "
     r"-m clover_cli.main gateway run"
 )
 SERVE_ARGV = (
-    r"C:\Users\Francis\AppData\Local\clover\clover-c1\venv\Scripts\python.exe "
+    r"C:\Users\Sam\AppData\Local\clover\clover-c1\venv\Scripts\python.exe "
     r"-m clover_cli.main serve"
 )
 

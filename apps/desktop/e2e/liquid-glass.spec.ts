@@ -69,12 +69,12 @@ test('glass controls retain interaction and accessible opaque fallbacks', async 
       { name: 'prefers-reduced-transparency', value: 'no-preference' },
       { name: 'prefers-reduced-motion', value: 'reduce' }
     ] })
-    await page.screenshot({ path: process.env.CLOVER_GLASS_PROOF ?? '/home/starboy/Projects/clover-desktop-setup/frost-desktop.png', animations: 'disabled' })
-    await surface.screenshot({ path: '/home/starboy/Projects/clover-desktop-setup/frost-close.png', animations: 'disabled' })
+    await page.screenshot({ path: process.env.CLOVER_GLASS_PROOF ?? (process.env.CLOVER_GLASS_PROOF_DIR ?? '.') + '/frost-desktop.png', animations: 'disabled' })
+    await surface.screenshot({ path: (process.env.CLOVER_GLASS_PROOF_DIR ?? '.') + '/frost-close.png', animations: 'disabled' })
     await page.setViewportSize({ width: 600, height: 800 })
     await expect(surface).toBeVisible()
     expect(await surface.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(600)
-    await page.screenshot({ path: '/home/starboy/Projects/clover-desktop-setup/frost-narrow.png', animations: 'disabled' })
+    await page.screenshot({ path: (process.env.CLOVER_GLASS_PROOF_DIR ?? '.') + '/frost-narrow.png', animations: 'disabled' })
     await page.setViewportSize({ width: 1080, height: 800 })
     await page.getByRole('button', { name: 'History', exact: true }).click()
     await expect(page.getByRole('dialog').first()).toBeVisible()

@@ -40,7 +40,7 @@ def test_the_set_is_about_thirty_cases_covering_every_mode(ev, cases):
 
 def test_the_octavia_cases_are_there_with_their_context(cases):
     by_id = {c["id"]: c for c in cases}
-    assert by_id["g-octavia-email-extension"]["prompt"].startswith("Hey, can you email to Julia")
+    assert by_id["g-octavia-email-extension"]["prompt"].startswith("Hey, can you email to Alex")
     skill = by_id["g-octavia-send-skill"]
     assert skill["prompt"].endswith("Can you also send the AutoHDR skill?")
     assert [t["role"] for t in skill["recent_turns"]] == ["user", "assistant", "user", "assistant"]

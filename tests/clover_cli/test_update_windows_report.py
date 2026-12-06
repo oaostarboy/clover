@@ -1,4 +1,4 @@
-"""Emilio's Windows 11 forensic report (2026-09-29), updater side.
+"""A user's Windows 11 forensic report (2026-09-29), updater side.
 
 D1/D2: the fleet-restart catch-up was armed by a receipt of a run that never
 pulled (a refused Telegram /update), and by the ``sys.exit(0)`` stop_reason
@@ -32,7 +32,7 @@ from tests.clover_cli.test_update_fleet_restart_pending import (
 OLD = "69a75bb87740dda7461825f864d678c72fce5eec"
 HEAD = "c7ec2d0e9a5c87b833542f1ddb5fe54a16e239c0"
 
-# E4: Emilio's latest.json, the receipt that keeps the catch-up armed.
+# E4: a user's latest.json, the receipt that keeps the catch-up armed.
 EMILIO_LATEST = {
     "outcome": "refused",
     "exit_code": 2,

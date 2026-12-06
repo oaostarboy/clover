@@ -12,7 +12,7 @@ type TriptychStory = StoryObj<TriptychArgs>
 
 const SCOUT_SRC = fillerBg.src ?? (fillerBg as unknown as string)
 
-// Matches the tier visuals from nous-account-service/src/app/manage-subscription/_components/TierCard.tsx
+// Matches the tier visuals of the Clover account tier cards.
 const TIERS = [
   {
     label: 'Scout',
@@ -434,7 +434,7 @@ export const DispatchPricingTeaser: Story = {
   args: {
     aspect: 'square',
     body: 'New tiers. Same autonomous agent, scaled to how you actually run it — solo on a laptop, shared across a team, or sovereign on your own hardware.',
-    channel: 'NOUS • CLOVER AGENT',
+    channel: 'CLOVER • CLOVER AGENT',
     eyebrow: 'PRICING / 2026',
     headline: ['Pricing', 'That Grows', 'With You.'],
     scale: 1,
@@ -465,7 +465,7 @@ export const DispatchTriptych: TriptychStory = {
       <div className="flex items-stretch gap-4">
         <Poster
           {...args}
-          channel={showLabels ? 'NOUS • STUDIO' : undefined}
+          channel={showLabels ? 'CLOVER • STUDIO' : undefined}
           eyebrow={showLabels ? 'TIER / 001' : undefined}
           headline={showLabels ? ['Clover', 'Studio.'] : ['']}
           seal={showLabels ? 'FREE · MIT' : undefined}
@@ -477,7 +477,7 @@ export const DispatchTriptych: TriptychStory = {
 
         <Poster
           {...args}
-          channel={showLabels ? 'NOUS • PRO' : undefined}
+          channel={showLabels ? 'CLOVER • PRO' : undefined}
           eyebrow={showLabels ? 'TIER / 002' : undefined}
           headline={showLabels ? ['Clover', 'Pro.'] : ['']}
           seal={showLabels ? '$20/mo' : undefined}
@@ -493,7 +493,7 @@ export const DispatchTriptych: TriptychStory = {
 
         <Poster
           {...args}
-          channel={showLabels ? 'NOUS • SOVEREIGN' : undefined}
+          channel={showLabels ? 'CLOVER • SOVEREIGN' : undefined}
           eyebrow={showLabels ? 'TIER / 003' : undefined}
           headline={showLabels ? ['Clover', 'Sovereign.'] : ['']}
           seal={showLabels ? 'talk to us' : undefined}

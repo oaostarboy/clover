@@ -179,7 +179,7 @@ def test_verified_delivered_council_audit_does_not_start_model_turn(
         "parent_session_id": "session-1",
         "output_truncated": False,
         "output": output,
-        "command": "/home/starboy/agent-scratch/council/route-check.sh 2324257",
+        "command": "/home/alex/agent-scratch/council/route-check.sh 2324257",
         "origin_clover_home": str(home.resolve()),
     })
 

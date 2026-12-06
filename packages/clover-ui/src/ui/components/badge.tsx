@@ -21,7 +21,7 @@ export const Badge = ({
   ...props
 }: BadgeProps) => {
   // `tone="default"` keeps the original Lens-aware BlendMode treatment so
-  // existing brand-style consumers (nousnet-web etc.) render unchanged.
+  // existing brand-style consumers (web consumers) render unchanged.
   if (tone === 'default') {
     return (
       <BlendMode

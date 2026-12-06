@@ -1,6 +1,6 @@
 """The updater's own restart watcher must never block a Windows update.
 
-Emilio (Windows 11, 2026-09-29): /update from Telegram refused itself with
+a user (Windows 11, 2026-09-29): /update from Telegram refused itself with
 "Other Clover processes are running from this install's venv: ...
 python.exe -m clover_cli.update_restart_watcher ...". That watcher is armed by
 the same update just before the gateway pause, imports only the stdlib, and

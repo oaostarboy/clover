@@ -1,6 +1,6 @@
 """v41: example-shipped global display keys stop shadowing platform defaults.
 
-Windows 11 report (Francis, 2026-09-29): the per-turn "🛠 N tool calls" summary
+Windows 11 report (2026-09-29): the per-turn "🛠 N tool calls" summary
 card never collapsed on Telegram. Telegram defaults ``cleanup_progress`` ON,
 but the example config set ``display.cleanup_progress: false`` at the GLOBAL
 level, the installers copy that example into config.yaml, and a global value

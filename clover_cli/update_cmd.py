@@ -3286,7 +3286,7 @@ def _receipt_reports_stale_runtime(expected_sha: str | None = None) -> bool:
     if not isinstance(receipt, dict):
         return False
     # A run that never pulled cannot owe the fleet a restart: a refused run
-    # (preflight exit 2) or any run whose checkout SHA did not move. Emilio's
+    # (preflight exit 2) or any run whose checkout SHA did not move. a user's
     # machine kept the catch-up armed forever from a refused /update receipt
     # (D2) and every no-op update then killed the gateway (D1).
     if receipt.get("outcome") == "refused":
@@ -7861,7 +7861,7 @@ def _clear_restart_beacon_if_gateway_up() -> bool:
 
     Registered at exit on every Windows path that paused or stopped a
     gateway, including updates that pulled nothing. Clearing the beacon
-    unconditionally stood the watcher down while no gateway ran; Emilio's
+    unconditionally stood the watcher down while no gateway ran; a user's
     no-op update left Telegram offline for 21 minutes with no watcher and no
     supervisor (Windows 11 report, D4). A gateway that owns the PID file has
     passed its imports; anything less keeps the watcher armed, and it starts
