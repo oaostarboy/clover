@@ -411,6 +411,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True, desktop="terminal"),
     CommandDef("image", "Attach a local image file for your next prompt", "Info",
                cli_only=True, args_hint="<path>", desktop="terminal"),
+    CommandDef("pair", "Send a link that adds this assistant to the Clover iPhone app", "Info",
+               gateway_only=True, aliases=("connect",), busy_policy="dispatch"),
     CommandDef("update", "Update Clover to the latest version", "Info",
                busy_policy="dispatch", desktop="terminal"),
     CommandDef("repair", "Check and fix a broken install (keeps your chats and memories)", "Info",
@@ -1491,7 +1493,7 @@ _SLACK_PRIORITY_ALIASES: tuple[str, ...] = ()
 #     past the 50-cap and silently clamps /usage, breaking parity.
 #   - proactive: profile settings; reached via /clover proactive [status|on|off]
 #     on Slack so the new command does not displace the existing /usage slash.
-_SLACK_VIA_CLOVER_ONLY = frozenset({"proactive", "moa", "council", "debug", "egress", "init", "version", "diff", "update", "repair", "heartbeat", "refine", "review", "pause", "whoami", "platform", "insights", "skin", "results"})
+_SLACK_VIA_CLOVER_ONLY = frozenset({"proactive", "moa", "council", "debug", "egress", "init", "version", "diff", "update", "repair", "heartbeat", "refine", "review", "pause", "whoami", "platform", "insights", "skin", "results", "pair"})
 
 
 def _sanitize_slack_name(raw: str) -> str:

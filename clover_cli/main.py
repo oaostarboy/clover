@@ -465,6 +465,7 @@ from clover_cli.subcommands.approvals import build_approvals_parser
 from clover_cli.subcommands.dump import build_dump_parser
 from clover_cli.subcommands.debug import build_debug_parser
 from clover_cli.subcommands.backup import build_backup_parser
+from clover_cli.subcommands.phone import build_phone_parser
 from clover_cli.subcommands.import_cmd import build_import_cmd_parser
 from clover_cli.subcommands.import_agent import build_import_agent_parser
 from clover_cli.subcommands.config import build_config_parser
@@ -13861,6 +13862,10 @@ def main():
     # backup command  (parser built in clover_cli/subcommands/backup.py)
     # =========================================================================
     build_backup_parser(subparsers, cmd_backup=cmd_backup)
+
+    # phone command: pair the iPhone app with a headless computer (clover_cli/phone_host.py)
+    from clover_cli.phone_host import cmd_phone
+    build_phone_parser(subparsers, cmd_phone=cmd_phone)
 
     # =========================================================================
     # checkpoints command
