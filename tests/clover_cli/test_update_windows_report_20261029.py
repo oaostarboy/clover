@@ -1,4 +1,4 @@
-"""Regression test for Emilio's Windows update bug report (2026-10-29).
+"""Regression test for a user's Windows update bug report (2026-10-29).
 
 Bug report: `clover update` aborts with "PID <n>: no owner-bound gateway status"
 on Windows after git pull because:

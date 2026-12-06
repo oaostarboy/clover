@@ -25,23 +25,23 @@ def _git_head(root: Path) -> str:
     """Resolve the install's git HEAD without spawning git ('' if not a repo)."""
     git = root / ".git"
     if git.is_file():  # worktree / submodule pointer
-        m = re.match(r"gitdir:\s*(.+)", git.read_text().strip())
+        m = re.match(r"gitdir:\s*(.+)", git.read_text(encoding="utf-8").strip())
         if not m:
             return ""
         git = (root / m.group(1)).resolve()
     head = git / "HEAD"
     if not head.is_file():
         return ""
-    text = head.read_text().strip()
+    text = head.read_text(encoding="utf-8").strip()
     if not text.startswith("ref:"):
         return text
     ref = text.split(":", 1)[1].strip()
     ref_file = git / ref
     if ref_file.is_file():
-        return ref_file.read_text().strip()
+        return ref_file.read_text(encoding="utf-8").strip()
     packed = git / "packed-refs"
     if packed.is_file():
-        for line in packed.read_text().splitlines():
+        for line in packed.read_text(encoding="utf-8").splitlines():
             if line.endswith(" " + ref):
                 return line.split()[0]
     return ""

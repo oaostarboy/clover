@@ -1976,7 +1976,7 @@ class GatewaySlashCommandsMixin:
     # A lifecycle command (/update, /restart) sent while the gateway was down
     # is replayed at the next boot (Telegram keeps updates queued across a
     # cold boot). Running it then is a surprise restart the user did not ask
-    # for NOW: Emilio's offline /update re-ran at boot and took the bot down
+    # for NOW: a user's offline /update re-ran at boot and took the bot down
     # again (Windows 11 report, D7). Older than this, and sent before this
     # process started, it is skipped with a note instead.
     _STALE_OFFLINE_COMMAND_SECONDS = 120.0

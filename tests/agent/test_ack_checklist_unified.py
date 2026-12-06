@@ -454,7 +454,7 @@ def test_tool_lines_use_the_same_phrase_as_before():
 
 
 GOALS = ("Check nice and tidy site works. Then report.", "Review silas studios site booking flow",
-         "Check the pizzeria bros pamphlet")
+         "Check the corner cafe pamphlet")
 MHEAD = "\U0001f504 checking the 3 sites \u2192 outcome, ~5 min"
 
 
@@ -505,7 +505,7 @@ def test_multi_card_shape_while_running():
     assert lines[j + 4] == "> *Sonnet 5.5 \u00b7 \U0001f6e0 4 calls \u00b7 \u23f1 1m12s*"
     assert lines.index("> \U0001f527 *web_search silas studios booking*") < lines.index(
         "> \u21b3 *read_file contact*")
-    assert "> \u25a0 **Check the pizzeria bros pamphlet** \u00b7 waiting" in lines
+    assert "> \u25a0 **Check the corner cafe pamphlet** \u00b7 waiting" in lines
     assert "waiting to start" not in "\n".join(lines)
     assert lines[-1].startswith("> *1 running \u00b7 1 waiting \u00b7 1 done \u00b7 \U0001f6e0 13 calls \u00b7 ")
     assert lines[-2] == f"> {SPACER}"
@@ -824,21 +824,21 @@ def test_without_a_relayed_plain_summary_the_old_extraction_still_works():
 
 
 def test_a_long_command_with_an_absolute_path_is_one_short_line():
-    long_cmd = "git -C /home/starboy/Projects/claude-code-build/claude-code rev-parse --show-toplevel"
+    long_cmd = "git -C /home/alex/Projects/claude-code-build/claude-code rev-parse --show-toplevel"
     card = _card()
     ac.on_child_event("subagent.start", delegation_id="d1")
     ac.on_child_event("subagent.tool", delegation_id="d1", tool_name="terminal", preview=long_cmd,
                       args={"command": long_cmd}, tool_call_id="a", tool_count=1)
     line = next(ln for ln in card.render().splitlines() if "\U0001f527" in ln)
-    assert "/home/starboy" not in line and "Projects" not in line
+    assert "/home/alex" not in line and "Projects" not in line
     assert "\u2026 claude-code" in line and "\u2026/" not in line
     assert len(line.removeprefix("> \U0001f527 ").strip("*")) <= ac.TOOL_PHRASE_SINGLE
 
 
 @pytest.mark.parametrize("raw,expect", [
-    ("terminal cd /home/starboy && ls", "terminal cd ~ && ls"),
+    ("terminal cd /home/alex && ls", "terminal cd ~ && ls"),
     ("terminal pytest -q", "terminal pytest -q"),
-    ("read_file /home/starboy/Projects/clover/agent/ack_checklist.py", "read_file \u2026 ack_checklist.py"),
+    ("read_file /home/alex/Projects/clover/agent/ack_checklist.py", "read_file \u2026 ack_checklist.py"),
 ])
 def test_short_tool_phrase(raw, expect):
     assert ac.short_tool_phrase(raw) == expect
@@ -959,10 +959,10 @@ _CMD = __import__("re").compile(r"(?<![\w/])/[A-Za-z]")
 
 
 @pytest.mark.parametrize("cmd", [
-    "du -s -B1 /home/starboy/Projects/claude-code-build/claude-code/clover_c1.egg-info /x/acp_adapter",
+    "du -s -B1 /home/alex/Projects/claude-code-build/claude-code/clover_c1.egg-info /x/acp_adapter",
     "ls /clover",
     "cat /etc/hosts /var/log/syslog",
-    "git -C /home/starboy/Projects/claude-code-build/claude-code rev-parse",
+    "git -C /home/alex/Projects/claude-code-build/claude-code rev-parse",
     "rg foo /tmp/x/y/z/clover_c1.eg",
 ])
 def test_no_slash_word_token_in_any_tool_line(cmd):
@@ -990,7 +990,7 @@ def test_multi_helper_tool_lines_have_no_command_links():
 
 
 def test_ellipsis_path_keeps_a_readable_name_without_a_slash_after_it():
-    out = ac.short_tool_phrase("read_file /home/starboy/Projects/clover/agent/ack_checklist.py")
+    out = ac.short_tool_phrase("read_file /home/alex/Projects/clover/agent/ack_checklist.py")
     assert out == "read_file \u2026 ack_checklist.py"
 
 
@@ -1104,7 +1104,7 @@ def test_a_subagent_header_has_the_model_calls_and_time_and_the_status_word():
     assert "> \U0001f340 **nice & tidy site** \u00b7 done \u00b7 Sonnet 5.5 \u00b7 \U0001f6e0 9 \u00b7 \u23f1 1m40s" in lines
     j = lines.index("> \u25a0 **silas studios site**")
     assert "> *Sonnet 5.5 \u00b7 \U0001f6e0 4 calls \u00b7 \u23f1 1m12s*" in lines[j + 1:j + 5], "running: no status word"
-    assert "> \u25a0 **Check the pizzeria bros pamphlet** \u00b7 waiting" in lines, "waiting: no stats"
+    assert "> \u25a0 **Check the corner cafe pamphlet** \u00b7 waiting" in lines, "waiting: no stats"
 
 
 def test_one_call_is_singular_in_a_subagent_header_and_the_footer():
@@ -1311,7 +1311,7 @@ def test_a_terminal_tool_line_shows_the_command_without_cd_and_env_noise():
     card = _running_card()
     ac.on_child_event(
         "subagent.tool", delegation_id="d1", tool_name="terminal", tool_call_id="t9", tool_count=15,
-        args={"command": "cd /home/starboy/Projects/x/agent-job-card && PY=/home/starboy/venv/bin/python; pytest -q tests"},
+        args={"command": "cd /home/alex/Projects/x/agent-job-card && PY=/home/alex/venv/bin/python; pytest -q tests"},
     )
     text = card.render()
     assert "\U0001f527 *terminal pytest -q tests*" in text and "agent-job-card" not in text and "PY=" not in text

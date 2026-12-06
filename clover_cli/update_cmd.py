@@ -3286,7 +3286,7 @@ def _receipt_reports_stale_runtime(expected_sha: str | None = None) -> bool:
     if not isinstance(receipt, dict):
         return False
     # A run that never pulled cannot owe the fleet a restart: a refused run
-    # (preflight exit 2) or any run whose checkout SHA did not move. Emilio's
+    # (preflight exit 2) or any run whose checkout SHA did not move. a user's
     # machine kept the catch-up armed forever from a refused /update receipt
     # (D2) and every no-op update then killed the gateway (D1).
     if receipt.get("outcome") == "refused":
@@ -7861,7 +7861,7 @@ def _clear_restart_beacon_if_gateway_up() -> bool:
 
     Registered at exit on every Windows path that paused or stopped a
     gateway, including updates that pulled nothing. Clearing the beacon
-    unconditionally stood the watcher down while no gateway ran; Emilio's
+    unconditionally stood the watcher down while no gateway ran; a user's
     no-op update left Telegram offline for 21 minutes with no watcher and no
     supervisor (Windows 11 report, D4). A gateway that owns the PID file has
     passed its imports; anything less keeps the watcher armed, and it starts
@@ -8474,7 +8474,43 @@ def _rebuild_desktop_after_update(
     if not has_desktop_app:
         return True
 
+    try:
+        from clover_cli import desktop_swap as _ds
+
+        if _ds.code_changed_since_import():
+            # The pull replaced desktop_swap.py; this process still holds the
+            # old copy. Run the step in a fresh interpreter (one-run install).
+            return _swap_to_prebuilt_desktop_fresh()
+    except Exception as exc:
+        logger.debug("fresh-code check failed: %s", exc)
     return _swap_to_prebuilt_desktop()
+
+
+def _swap_to_prebuilt_desktop_fresh() -> bool:
+    """Run the desktop step in a new Python from the updated install and
+    stream its output. Never fails the update."""
+    import subprocess
+
+    print("→ Checking the desktop app...")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "clover_cli.desktop_swap", "--from-update",
+             "--project-root", str(_m().PROJECT_ROOT)],
+            cwd=str(_m().PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        for line in proc.stdout:
+            print(line.rstrip("\n"))
+        proc.wait()
+    except Exception as exc:  # never let the desktop step break an update
+        logger.warning("desktop swap (fresh) failed: %s", exc)
+        print("  Your desktop app stays as it is for now.")
+    return True
 
 
 def _swap_to_prebuilt_desktop() -> bool:

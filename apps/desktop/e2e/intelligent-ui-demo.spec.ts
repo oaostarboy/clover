@@ -72,7 +72,7 @@ test('renders an actual OpenUI / Intelligent UI comparison card inside frosted d
     // Wait a brief moment for frost and layout to settle
     await page.waitForTimeout(500)
 
-    const screenshotPath = '/home/starboy/Projects/clover-desktop-work/openui-integration/intelligent-ui-demo.png'
+    const screenshotPath = process.env.CLOVER_UI_DEMO_PROOF ?? 'intelligent-ui-demo.png'
     await page.screenshot({ path: screenshotPath })
     await page.screenshot({ path: info.outputPath('intelligent-ui-demo.png') })
 

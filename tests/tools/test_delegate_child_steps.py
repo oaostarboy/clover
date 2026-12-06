@@ -117,7 +117,7 @@ def test_each_child_todo_list_is_seeded_from_its_own_steps(built):
     tasks = [
         {"goal": "check the nice and tidy site thoroughly", "steps": ["open it", "check links"]},
         {"goal": "check the silas studios site thoroughly"},
-        {"goal": "check the pizzeria bros pamphlet", "steps": ["read it", "list typos", "report"]},
+        {"goal": "check the corner cafe pamphlet", "steps": ["read it", "list typos", "report"]},
     ]
     out = json.loads(dt.delegate_task(parent_agent=root, tasks=tasks, handoff=_handoff(), background=True))
     assert out["status"] == "dispatched", out
@@ -162,7 +162,7 @@ def _card3(steps=(("open", "links"), (), ("read", "typos", "report"))):
         child_steps=tuple(tuple(s) for s in steps),
     )
     card = ac.card_for([r])
-    for i, t in enumerate(("nice & tidy site", "silas studios site", "pizzeria bros pamphlet")):
+    for i, t in enumerate(("nice & tidy site", "silas studios site", "corner cafe pamphlet")):
         ac.on_child_event("subagent.start", delegation_id="dm", task_index=i, task_count=3, title=t)
     return card
 
@@ -227,7 +227,7 @@ def test_three_helpers_render_name_steps_tools_stats_inside_one_quote():
     text = "\n".join(lines)
     i_nice = text.index("**nice & tidy site**")
     i_silas = text.index("**silas studios site**")
-    i_pizza = text.index("**pizzeria bros pamphlet**")
+    i_pizza = text.index("**corner cafe pamphlet**")
     assert i_nice < i_silas < i_pizza
     pizza = text[i_pizza:]
     # the tool line nests under the step in progress; the steps still to do come after it

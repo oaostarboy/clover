@@ -30,7 +30,7 @@ the tool schemas) says how to treat that plan; the four ways to work are:
   first only).
 - **Preparation before a write or send is a helper job.** Finding, reading and
   checking files, code or past sessions, then assembling or packaging the
-  result for a person ("email Julia the extension with exact instructions",
+  result for a person ("email Alex the extension with exact instructions",
   "also send the X skill") is single; sending a link or text already in the
   chat stays direct. Set `delegation.router.calibration_v2: false` to restore
   the earlier rubric and override wording exactly.

@@ -1,6 +1,6 @@
 """Exactly one gateway after a Windows update (no double relaunch).
 
-Emilio (Windows 11, 2026-09-29, C1 at c7ec2d0): ``clover update`` succeeded and
+a user (Windows 11, 2026-09-29, C1 at c7ec2d0): ``clover update`` succeeded and
 logged "Restarting Windows gateway profile(s): default". The restarted gateway
 connected to Telegram, then 8 s later received a SECOND planned stop ("Gateway
 restart requested") from another process. The follow-up spawns never became a

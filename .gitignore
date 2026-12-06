@@ -215,3 +215,11 @@ native/fts5_cjk/*.so
 # by accident via 3a69e34702, removed in the #72002 salvage).
 .lazy-refresh-incomplete
 .skills_prompt_snapshot.json
+
+# generated proof output (never commit: carries machine paths)
+artifacts/**/*.xml
+artifacts/**/*.log
+artifacts/**/native-owner-case.json
+artifacts/outcome-display/test-command.json
+review/status-lock/receipts/
+ownership-pending-restart-evidence.json

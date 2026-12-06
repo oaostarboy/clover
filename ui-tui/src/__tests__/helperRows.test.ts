@@ -21,7 +21,7 @@ const three = [
   item({ goal: 'silas studios site', id: 'b', index: 1, startedAt: 1_000_000 }),
   item({
     durationSeconds: 12,
-    goal: 'pizzeria bros pamphlet',
+    goal: 'corner cafe pamphlet',
     id: 'c',
     index: 2,
     status: 'failed',
@@ -41,7 +41,7 @@ describe('helper rows: summary + one row per helper', () => {
     expect(shown.map(r => r.text)).toEqual([
       '✓ nice & tidy site · 40s',
       '● silas studios site · 1m12s',
-      '✕ pizzeria bros pamphlet · failed · 12s'
+      '✕ corner cafe pamphlet · failed · 12s'
     ])
     expect(shown[2]!.reason).toBe('the page was down')
   })

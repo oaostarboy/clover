@@ -47,7 +47,7 @@ def _fake_calls(monkeypatch):
     """The two short model calls, faked at the auxiliary-client boundary."""
     import agent.auxiliary_client as ac
 
-    box = SimpleNamespace(calls=[], reply='- Found the recipient: Julia <julia@example.com>.\n'
+    box = SimpleNamespace(calls=[], reply='- Found the recipient: Alex <alex@example.com>.\n'
                                           '- Two files were written.\n- Still to do: send the mail.',
                           error=None, delay=0.0)
 
@@ -71,7 +71,7 @@ def aux_box(_fake_calls):
 def _history():
     return [
         {'role': 'user', 'content': 'Who did I email about the HDR plugin last week?'},
-        {'role': 'assistant', 'content': 'You emailed Julia <julia@example.com> on Tuesday.'},
+        {'role': 'assistant', 'content': 'You emailed Alex <alex@example.com> on Tuesday.'},
     ]
 
 
@@ -180,7 +180,7 @@ class TestNotesFile:
         log = hn.WorkLog()
         log.add('read_file', '{"path": "/a"}', 'FULL RESULT ONE')
         log.add('web_search', '{"q": "x"}', 'FULL RESULT TWO')
-        args = dict(request=REQUEST, history=[('user', 'who?'), ('assistant', 'Julia.')], log=log,
+        args = dict(request=REQUEST, history=[('user', 'who?'), ('assistant', 'Alex.')], log=log,
                     files=['/tmp/a.txt'], skills=['google-workspace'],
                     todos=['- [x] find recipient', '- [ ] send'], running=['- terminal({"command": "sleep"})'])
         args.update(kw)
@@ -194,7 +194,7 @@ class TestNotesFile:
             '## Still running')]
         assert order == sorted(order)
         assert text.index('FULL RESULT ONE') < text.index('FULL RESULT TWO')
-        assert 'Julia.' in text and '/tmp/a.txt' in text and 'google-workspace' in text and '[x] find recipient' in text
+        assert 'Alex.' in text and '/tmp/a.txt' in text and 'google-workspace' in text and '[x] find recipient' in text
 
     def test_a_dropped_or_trimmed_log_says_so(self):
         log = hn.WorkLog(result_chars=100, total_chars=250)
@@ -250,7 +250,7 @@ class TestNotesFile:
 class TestKnownSoFar:
     def test_it_uses_the_routers_small_model_task_and_returns_the_bullets(self, aux_box):
         bullets = hn.known_so_far('NOTES TEXT')
-        assert bullets == ['Found the recipient: Julia <julia@example.com>.', 'Two files were written.',
+        assert bullets == ['Found the recipient: Alex <alex@example.com>.', 'Two files were written.',
                            'Still to do: send the mail.']
         (call,) = aux_box.calls
         assert call['task'] == hn.SUMMARY_TASK == 'delegation_router'
@@ -367,12 +367,12 @@ def test_direct_handoff_writes_the_full_notes_and_the_context_points_at_them(
     notes = _read(path)
     assert REQUEST in notes
     assert 'Who did I email about the HDR plugin last week?' in notes
-    assert 'You emailed Julia <julia@example.com> on Tuesday.' in notes
+    assert 'You emailed Alex <alex@example.com> on Tuesday.' in notes
     for i in range(3):
         assert f'{i}.txt' in notes, 'every work call, with its args and result'
     assert notes.count('### ') == 3
     # bullets + the read-first instruction are in the helper's prompt
-    assert 'Known so far' in context and 'Found the recipient: Julia' in context
+    assert 'Known so far' in context and 'Found the recipient: Alex' in context
     assert 'read_file' in context and 'before you search' in context
     assert len(context) <= rb.CONTEXT_CHARS
     # the old digest is still there (cheap)
@@ -550,7 +550,7 @@ def test_the_planned_path_writes_the_notes_too(tmp_path, children, dispatches, a
 
     context = dispatches[0]['tasks'][0]['context']
     notes = _read(_path_in(context))
-    assert ('FULL CONTACT LIST ' * 200).strip() in notes and 'You emailed Julia' in notes
+    assert ('FULL CONTACT LIST ' * 200).strip() in notes and 'You emailed Alex' in notes
     assert 'Plan: single' in context and 'Known so far' in context
 
 

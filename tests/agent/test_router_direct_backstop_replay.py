@@ -27,7 +27,7 @@ from tests.agent.test_router_e2e import _roles_ok, _tool_texts, _wire_users, chi
 
 pytestmark = pytest.mark.real_delegation_router
 
-REQUEST = 'Email Julia the AutoHDR extension with the instructions I gave you.'
+REQUEST = 'Email Alex the AutoHDR extension with the instructions I gave you.'
 
 
 def _run(provider, aux, tmp_path, *, reason='one send after a quick look'):
@@ -74,7 +74,7 @@ def test_the_replay_ack_is_a_normal_handoff_and_the_helper_gets_the_request(
     result = _run(provider, aux, tmp_path)
 
     ack = result['final_response']
-    assert '\U0001f504 emailing Julia the AutoHDR extension' in ack
+    assert '\U0001f504 emailing Alex the AutoHDR extension' in ack
     assert REQUEST not in ack
     assert not re.search(r'limit|timeout|timed out|backstop|budget|25|180', ack.lower())
     _wait_started(children, 1)
