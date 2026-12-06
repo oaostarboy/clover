@@ -158,6 +158,27 @@ def test_pair_reply_runs_host_pair_json(tmp_path, monkeypatch):
     assert approved and approved[0]["link"] == INFO["link"]
 
 
+def test_pairing_info_sends_the_clover_link_not_the_legacy_one(tmp_path):
+    """The host emits both; the owner must get the Clover link (cloverapp://), never the old-scheme one."""
+    out = json.dumps({"pairingUrl": "cloverapp://pair?v=3&code=new", "legacyPairingUrl": "legacy://pair?v=3&code=old",
+                      "expiresAt": 1})
+
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, out + "\n", "")
+
+    info = ph.pairing_info(tmp_path / "clover-host", run=fake_run)
+    assert info["link"] == "cloverapp://pair?v=3&code=new"
+
+
+def test_pairing_info_falls_back_to_legacy_only_when_no_clover_link(tmp_path):
+    out = json.dumps({"legacyPairingUrl": "legacy://pair?v=3&code=old", "expiresAt": 1})
+
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, out + "\n", "")
+
+    assert ph.pairing_info(tmp_path / "clover-host", run=fake_run)["link"] == "legacy://pair?v=3&code=old"
+
+
 def test_charm_name_fallback(tmp_path):
     assert ph.charm_name(tmp_path, ask_host=False) == "your assistant"
     (tmp_path / "SOUL.md").write_text("- **Name:** Tentacle One — helper\n")
