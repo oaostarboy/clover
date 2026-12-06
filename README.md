@@ -27,6 +27,10 @@ Chat with Clover, approve steps and get notifications from your iPhone. The app 
 
 Get the desktop app: [latest release](https://github.com/oaostarboy/clover/releases/latest).
 
+**Clover on a Raspberry Pi or a server?** No screen needed. Message your charm `/pair` and tap the link it sends
+on your iPhone. If it says the phone can't reach that computer yet, run `clover phone setup` there once (Linux,
+64-bit Intel/AMD or ARM). For use away from home, put both on the same Tailscale network.
+
 ## An agent that remembers you
 
 Most assistants forget you the moment you close the tab. You explain your setup, your

@@ -2149,6 +2149,16 @@ class GatewaySlashCommandsMixin:
             t("gateway.restart.restarting"),
             "If I'm not back in a minute, run `clover gateway restart` on the computer."))
 
+    async def _handle_pair_command(self, event: MessageEvent) -> str:
+        """Handle /pair (/connect) — reply with a link that adds this charm to the Clover iPhone app."""
+        import asyncio
+        from clover_cli import phone_host
+        from clover_constants import get_clover_home
+
+        if getattr(event, "internal", False) or not self._proactive_caller_is_admin(event.source):
+            return phone_host.NOT_OWNER_TEXT
+        return await asyncio.to_thread(phone_host.pair_reply, get_clover_home())
+
     async def _handle_version_command(self, event: MessageEvent) -> str:
         """Handle /version — show the running Clover version."""
         from clover_cli.slash_exec import CommandContext, execute_command
