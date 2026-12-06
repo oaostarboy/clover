@@ -272,8 +272,22 @@ def start_approver(info: dict) -> None:
         start_new_session=True, cwd=str(Path(__file__).resolve().parent.parent))
 
 
-def charm_name(clover_home: Path) -> str:
-    """The charm's name: SOUL.md's first heading or "Name:" line, else "your assistant"."""
+def _host_charm_name(call=None) -> Optional[str]:
+    """The name the phone app will show: the host's only charm, when it has exactly one."""
+    try:
+        bots = (call or host_call)("widgetBots", timeout=5).get("bots") or []
+    except Exception:
+        return None
+    names = [b.get("name") for b in bots if b.get("name")]
+    return names[0] if len(names) == 1 else None
+
+
+def charm_name(clover_home: Path, *, call=None, ask_host: bool = True) -> str:
+    """The charm's name: the host's, else SOUL.md's first real heading or "Name:" line, else "your assistant"."""
+    if ask_host:
+        name = _host_charm_name(call)
+        if name:
+            return name
     try:
         soul = (clover_home / "SOUL.md").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -284,7 +298,7 @@ def charm_name(clover_home: Path) -> str:
         if m:
             name = re.sub(r"[*_`]", "", m.group(1)).strip()
             name = re.split(r"\s+[—-]\s+", name)[0].strip()
-            if name and len(name) <= 40:
+            if name and len(name) <= 40 and not re.search(r"\.(md|txt)$|^soul$", name, re.I):
                 return name
     return "your assistant"
 
