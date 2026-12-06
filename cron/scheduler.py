@@ -7895,14 +7895,24 @@ def _run_one_job_body(
             delivery_outcome = "suppressed_acked"
         else:
             delivery_outcome = "suppressed"
-        if delivery_outcome == "delivered" and success and job.get("checkin_role"):
+        # A check-in kept local is still a message when an app host posts its
+        # report into the chat (the host reads cron/output, never the gateway):
+        # it must count toward the daily cap and its setup ask, or the same
+        # question comes back every run. [SILENT]/empty runs never get here.
+        checkin_reached_chat = delivery_outcome == "delivered" or (
+            delivery_outcome == "suppressed"
+            and should_deliver
+            and normalized_deliver == "local"
+            and bool(job.get("checkin_role"))
+        )
+        if checkin_reached_chat and success and job.get("checkin_role"):
             try:
                 from cron.checkin_sources import commit_pending
 
                 commit_pending()
             except Exception:
                 logger.debug("check-in setup state not updated", exc_info=True)
-        if delivery_outcome == "delivered" and success and job.get("checkin_role") == "check":
+        if checkin_reached_chat and success and job.get("checkin_role") == "check":
             # Count only real check-in deliveries ([SILENT] never gets here).
             try:
                 from cron.checkin_gate import record_send
