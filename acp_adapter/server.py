@@ -675,6 +675,20 @@ class CloverACPAgent(acp.Agent):
         self._helper_jobs = False
         self._completion_broker = None
         self._completion_watcher: Optional[asyncio.Task] = None
+        # Turn accounting for the post-update reload watcher (reload_watch.py).
+        self._active_turns = 0
+        self.reload_wake: Optional[asyncio.Event] = None
+
+    def turn_started(self) -> None:
+        self._active_turns += 1
+
+    def turn_finished(self) -> None:
+        self._active_turns = max(0, self._active_turns - 1)
+        if self.reload_wake is not None:
+            self.reload_wake.set()
+
+    def is_busy(self) -> bool:
+        return self._active_turns > 0
 
     # ---- Connection lifecycle -----------------------------------------------
 
@@ -1822,7 +1836,14 @@ class CloverACPAgent(acp.Agent):
 
     # ---- Prompt (core) ------------------------------------------------------
 
-    async def prompt(
+    async def prompt(self, prompt: list, session_id: str, **kwargs: Any) -> PromptResponse:
+        self.turn_started()
+        try:
+            return await self._prompt_turn(prompt, session_id, **kwargs)
+        finally:
+            self.turn_finished()
+
+    async def _prompt_turn(
         self,
         prompt: list[
             TextContentBlock

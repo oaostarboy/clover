@@ -217,6 +217,39 @@ def _run_setup_browser(assume_yes: bool = False) -> int:
         return 1
 
 
+# After an update the on-disk install differs from the code in memory. Re-check
+# at least this often while idle (and right after every finished turn).
+RELOAD_CHECK_INTERVAL = 60.0
+RELOAD_EXIT_GRACE = 1.0
+
+
+def _install_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+async def _serve_until_reload(acp_mod, agent) -> None:
+    """Run the ACP server; stop it cleanly once an update lands and we're idle."""
+    from .reload_watch import ReloadWatcher
+
+    wake = asyncio.Event()
+    agent.reload_wake = wake
+    watcher = ReloadWatcher(
+        _install_root(), agent.is_busy, wake,
+        interval=RELOAD_CHECK_INTERVAL, grace=RELOAD_EXIT_GRACE,
+    )
+    server = asyncio.ensure_future(acp_mod.run_agent(agent, use_unstable_protocol=True))
+    reload_ = asyncio.ensure_future(watcher.wait_for_reload())
+    try:
+        await asyncio.wait({server, reload_}, return_when=asyncio.FIRST_COMPLETED)
+        if server.done():
+            server.result()
+    finally:
+        for t in (server, reload_):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(server, reload_, return_exceptions=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Entry point: load env, configure logging, run the ACP agent."""
     args = _parse_args(argv)
@@ -270,7 +303,7 @@ def main(argv: list[str] | None = None) -> None:
 
     agent = CloverACPAgent()
     try:
-        asyncio.run(acp.run_agent(agent, use_unstable_protocol=True))
+        asyncio.run(_serve_until_reload(acp, agent))
     except KeyboardInterrupt:
         logger.info("Shutting down (KeyboardInterrupt)")
     except Exception:
