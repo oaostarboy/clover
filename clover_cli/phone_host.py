@@ -198,7 +198,7 @@ def pairing_info(binary: Path, port: int = HOST_PORT, run=subprocess.run) -> dic
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout or "clover-host pair failed").strip().splitlines()[-1])
     data = json.loads(r.stdout.strip().splitlines()[0])
-    data["link"] = data.get("legacyPairingUrl") or data.get("pairingUrl")
+    data["link"] = data.get("pairingUrl") or data.get("legacyPairingUrl")
     if not data["link"]:
         raise RuntimeError("the host gave no pairing link")
     return data
