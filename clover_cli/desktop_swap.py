@@ -1652,3 +1652,45 @@ def context_from_install(project_root: Path, *, clover_home: Optional[Path] = No
     if feed:
         ctx.api_base = feed
     return ctx
+
+
+def _source_hash() -> Optional[str]:
+    import hashlib
+    try:
+        return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+# Fingerprint of this file as it was when this interpreter imported it. The
+# updater compares it with the file on disk to learn that a pull replaced it.
+LOADED_SOURCE_HASH = _source_hash()
+
+
+def code_changed_since_import() -> bool:
+    now = _source_hash()
+    return bool(now and LOADED_SOURCE_HASH and now != LOADED_SOURCE_HASH)
+
+
+def main(argv: Optional[list] = None) -> int:
+    """``python -m clover_cli.desktop_swap --from-update``: run the desktop
+    step with this (fresh) code. Never fails: the update must not break."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="clover_cli.desktop_swap")
+    ap.add_argument("--from-update", action="store_true")
+    ap.add_argument("--project-root", default=None)
+    args = ap.parse_args(argv)
+    root = Path(args.project_root) if args.project_root else Path(__file__).resolve().parent.parent
+    try:
+        ctx = context_from_install(root)
+        result = swap_desktop(ctx)
+    except Exception:  # never let the desktop step break an update
+        print("  Your desktop app stays as it is for now.")
+        return 0
+    mark = "✓" if result.status in ("installed", "up_to_date") else "•"
+    print(f"  {mark} {result.message}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

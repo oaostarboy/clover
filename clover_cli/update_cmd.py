@@ -8474,7 +8474,42 @@ def _rebuild_desktop_after_update(
     if not has_desktop_app:
         return True
 
+    try:
+        from clover_cli import desktop_swap as _ds
+
+        if _ds.code_changed_since_import():
+            # The pull replaced desktop_swap.py; this process still holds the
+            # old copy. Run the step in a fresh interpreter (one-run install).
+            return _swap_to_prebuilt_desktop_fresh()
+    except Exception as exc:
+        logger.debug("fresh-code check failed: %s", exc)
     return _swap_to_prebuilt_desktop()
+
+
+def _swap_to_prebuilt_desktop_fresh() -> bool:
+    """Run the desktop step in a new Python from the updated install and
+    stream its output. Never fails the update."""
+    import subprocess
+
+    print("→ Checking the desktop app...")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "clover_cli.desktop_swap", "--from-update",
+             "--project-root", str(_m().PROJECT_ROOT)],
+            cwd=str(_m().PROJECT_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        for line in proc.stdout:
+            print(line.rstrip("\n"))
+        proc.wait()
+    except Exception as exc:  # never let the desktop step break an update
+        logger.warning("desktop swap (fresh) failed: %s", exc)
+        print("  Your desktop app stays as it is for now.")
+    return True
 
 
 def _swap_to_prebuilt_desktop() -> bool:

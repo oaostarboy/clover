@@ -1416,3 +1416,49 @@ def test_failed_start_does_not_stop_the_old_app(env):
         assert 4101 not in killed and rel_dir.exists()
     finally:
         bad.close()
+
+
+def test_update_runs_desktop_step_fresh_when_pull_changed_desktop_swap(env, monkeypatch, capsys):
+    """If the pull replaced desktop_swap.py, the running updater holds the old
+    module; the step must run in a fresh interpreter, not in-process."""
+    from clover_cli import update_cmd
+
+    calls = {"inproc": 0, "argv": None}
+
+    def boom(ctx):
+        calls["inproc"] += 1
+        return ds.SwapResult("up_to_date", ds.MSG_UP_TO_DATE)
+
+    monkeypatch.setattr(ds, "swap_desktop", boom)
+    monkeypatch.setattr(ds, "LOADED_SOURCE_HASH", "stale-hash")
+
+    class FakeProc:
+        stdout = iter(["  ✓ fresh output\n"])
+        def wait(self):
+            return 0
+
+    def fake_popen(argv, **kw):
+        calls["argv"] = argv
+        return FakeProc()
+
+    import subprocess
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert update_cmd._rebuild_desktop_after_update(
+        update_cmd._m().PROJECT_ROOT / "apps" / "desktop",
+        had_desktop_app_before_update=True,
+    ) is True
+    assert calls["inproc"] == 0
+    assert calls["argv"][1:4] == ["-m", "clover_cli.desktop_swap", "--from-update"]
+    assert "fresh output" in capsys.readouterr().out
+
+
+def test_update_stays_in_process_when_desktop_swap_unchanged(env, monkeypatch):
+    from clover_cli import update_cmd
+
+    seen = []
+    monkeypatch.setattr(ds, "swap_desktop", lambda ctx: seen.append(1) or ds.SwapResult("up_to_date", ds.MSG_UP_TO_DATE))
+    assert update_cmd._rebuild_desktop_after_update(
+        update_cmd._m().PROJECT_ROOT / "apps" / "desktop",
+        had_desktop_app_before_update=True,
+    ) is True
+    assert seen == [1]
