@@ -1135,9 +1135,8 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
         # Someone else's app sits at our path: leave it alone.
         return SwapResult("kept_old", MSG_START, f"foreign app at install path ({_bundle_id(root)})")
     if ctx.api_base.rstrip("/") == DEFAULT_API or ctx.token_provider is not None:
-        token = (ctx.token_provider or git_credential_token)()
-        if not token:
-            return SwapResult("kept_old", MSG_NO_CREDENTIAL)
+        # A public repo needs no sign-in; a private one is invisible (404) without it.
+        token = (ctx.token_provider or git_credential_token)() or ""
     else:
         token = ""  # test feed (updates.desktop_feed_url): never send a GitHub sign-in
     pub = ctx.public_key_b64 or public_key_b64_default()
@@ -1147,6 +1146,10 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
     try:
         rel = _release(ctx, token)
         assets = {a["name"]: a for a in rel.get("assets", [])}
+    except urllib.error.HTTPError as exc:
+        if not token and exc.code in (401, 403, 404):
+            return SwapResult("kept_old", MSG_NO_CREDENTIAL, f"release: {exc}")
+        return SwapResult("kept_old", MSG_DOWNLOAD, f"release: {exc}")
     except Exception as exc:
         return SwapResult("kept_old", MSG_DOWNLOAD, f"release: {exc}")
     if "desktop-manifest.json" not in assets or "desktop-manifest.json.sig" not in assets:
