@@ -360,3 +360,35 @@ def test_brief_delivery_is_not_counted(monkeypatch):
     monkeypatch.setattr(s, "claim_dispatch", lambda _id: True)
     s.run_one_job(job)
     assert gate.load_sends() == []
+
+
+# ── check-ins whose chat is the app (deliver=local; the host posts the report) ─
+
+def _fire_local(monkeypatch, final):
+    from cron.jobs import update_job
+    run("on")
+    job = next(j for j in list_jobs() if j["checkin_role"] == "check")
+    update_job(job["id"], {"deliver": "local"})
+    job = next(j for j in list_jobs() if j["checkin_role"] == "check")
+    monkeypatch.setattr(s, "run_job", lambda job, **kw: (True, "out", final, None))
+    monkeypatch.setattr(s, "_deliver_result", lambda job, content, **kw: None)
+    monkeypatch.setattr(s, "claim_dispatch", lambda _id: True)
+    s.run_one_job(job)
+
+
+def test_local_checkin_message_counts_toward_cap_and_setup_asked_once(monkeypatch):
+    from cron import checkin_sources as cs
+    monkeypatch.setattr(cs, "connected", lambda: {k.key: k.key in ("mail", "calendar") for k in cs.CATALOG})
+    monkeypatch.setattr(cs, "relevant_items", lambda *a, **k: frozenset({"tasks"}))
+    cs.facts_block()  # the run is told: setup suggestion pending
+    assert cs.load_state().get("pending") == "tasks"
+    _fire_local(monkeypatch, "Want me to connect Todoist here?")
+    assert len(gate.load_sends()) == 1          # the app copy counts toward the cap
+    assert cs.load_state()["tasks"]["suggested"] == 1
+    # the same question is not asked again
+    assert "setup suggestion allowed this run: none" in cs.facts_block()
+
+
+def test_local_checkin_silent_run_counts_nothing(monkeypatch):
+    _fire_local(monkeypatch, "[SILENT]")
+    assert gate.load_sends() == []
