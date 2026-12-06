@@ -1666,6 +1666,7 @@ def _build_child_progress_callback(
     _BATCH_SIZE = 5
     _batch: List[str] = []
     _tool_count = [0]  # per-subagent running counter (list for closure mutation)
+    _child_started_at = time.time()
 
     def _identity_kwargs() -> Dict[str, Any]:
         kw: Dict[str, Any] = {
@@ -1696,6 +1697,9 @@ def _build_child_progress_callback(
                 if session_ref.get(_ref_key):
                     kw[_ref_key] = str(session_ref[_ref_key])
         kw["tool_count"] = _tool_count[0]
+        # The helper's real start (epoch seconds), on every event: clocks on
+        # cards count from it, never from when a client first saw the helper.
+        kw["started_at"] = _child_started_at
         return kw
 
     def _relay(

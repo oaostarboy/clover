@@ -218,7 +218,7 @@ def _truncate_words(text: str, limit: int) -> str:
 
 
 _LABEL_MAX_WORDS = 5
-_LABEL_MAX_CHARS = 32
+_LABEL_MAX_CHARS = 36
 _LABEL_CLAUSE_RE = re.compile(r"\s+(?:so|to|and then|then|because|while|which|that)\s+|[,;:\u2014\u2013]|\s-\s")
 _LABEL_LEAD_RE = re.compile(
     r"^(?:(?:please|kindly|can you|could you|go ahead and|just|read-only|read only)\b[\s:,-]*"
@@ -230,13 +230,20 @@ _LABEL_NOISE_RE = re.compile(
     r"|~?\d+(?:-\w+)?(?:\s*(?:min|mins|minutes?|sec|seconds?|steps?))?(?=\s|$)",
     re.IGNORECASE,
 )
-_LABEL_TAIL_RE = re.compile(r"\s+(?:plus|and|on|for|of|in|from|with|about|using|against)\s+.*$", re.IGNORECASE)
+_LABEL_TAIL_RE = re.compile(
+    r"(?<!\sout)\s+(?:plus|and|on|for|of|in|from|with|about|using|against|under|into|at|by)\s+.*$", re.IGNORECASE
+)
+# "On branch fix/x," / "In repo y:" says where, not what: it never leads a title.
+_LABEL_WHERE_RE = re.compile(r"^(?:on|in|at)\s+(?:the\s+)?(?:branch|repo|repository|worktree)\s+\S+\s*[,:;\u2014-]?\s*", re.IGNORECASE)
+_LABEL_ARTICLE_RE = re.compile(r"\b(?:the|an?)\s+", re.IGNORECASE)
+_LABEL_DANGLING = frozenset({"the", "a", "an", "of", "in", "on", "at", "to", "by", "for", "with", "and", "or", "from", "under", "into", "out"})
 
 
 def _label_from_goal(goal: str) -> str:
     """Short rule-based label (<=5 words, <=32 chars) from a goal's first clause."""
     line = next((ln.strip() for ln in goal.splitlines() if ln.strip()), "")
     line = _SENTENCE_END_RE.split(line, 1)[0].strip().rstrip(".!?")
+    line = _LABEL_WHERE_RE.sub("", line)
     line = _LABEL_LEAD_RE.sub("", line)
     clause = ""
     for part in _LABEL_CLAUSE_RE.split(line):
@@ -244,8 +251,11 @@ def _label_from_goal(goal: str) -> str:
         if clause:
             break
     shortened = _LABEL_TAIL_RE.sub("", clause).strip() if len(clause.split()) > 3 else clause
-    words = (shortened or clause).split()[:_LABEL_MAX_WORDS]
+    shortened = _LABEL_ARTICLE_RE.sub("", shortened or clause).strip()
+    words = shortened.split()[:_LABEL_MAX_WORDS]
     while len(" ".join(words)) > _LABEL_MAX_CHARS and len(words) > 1:
+        words.pop()
+    while len(words) > 1 and words[-1].lower() in _LABEL_DANGLING:
         words.pop()
     label = " ".join(words).strip(" ,;:-")
     return label[:1].upper() + label[1:] if label else ""

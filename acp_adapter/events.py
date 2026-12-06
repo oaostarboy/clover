@@ -132,6 +132,10 @@ def make_tool_progress_cb(
     """
 
     last_helper_call: Dict[str, str] = {}
+    # delegation id -> the delegate_task call that dispatched it. A helper's later events (its end
+    # included) belong to that call's card, even after the charm calls delegate_task again to
+    # list, steer or stop it.
+    call_of_delegation: Dict[str, str] = {}
 
     def _tool_progress(event_type: str, name: str = None, preview: str = None, args: Any = None, **kwargs) -> None:
         if isinstance(event_type, str) and event_type.startswith("subagent."):
@@ -157,7 +161,7 @@ def make_tool_progress_cb(
             queue = deque([queue])
             tool_call_ids[name] = queue
         queue.append(tc_id)
-        if name == "delegate_task":
+        if name == "delegate_task" and str(args.get("action") or "spawn").lower() == "spawn":
             last_helper_call["id"] = tc_id
 
         snapshot = None
@@ -189,12 +193,19 @@ def make_tool_progress_cb(
     def _helper_progress(event_type: str, name: Optional[str], preview: Optional[str], kwargs: Dict[str, Any]) -> None:
         """Stream helper progress as ``_meta.clover.helper`` on the delegate tool call."""
         meta = build_helper_meta(event_type, name, preview, kwargs)
-        tc_id = last_helper_call.get("id")
-        if meta is None or not tc_id:
+        if meta is None:
+            return
+        deleg = meta.get("delegationId")
+        tc_id = call_of_delegation.get(deleg) if deleg else None
+        if not tc_id:
+            tc_id = last_helper_call.get("id")
+            if tc_id and deleg:
+                call_of_delegation[deleg] = tc_id
+        if not tc_id:
             return
         # Only keep the call "in progress" while it is still open; a finished
         # background dispatch must not be reopened by a late helper event.
-        still_open = tc_id in (tool_call_ids.get("delegate_task") or ())
+        still_open = tc_id in (tool_call_ids.get("delegate_task") or ()) and meta.get("event") != "failed" and meta.get("event") != "done"
         update = ToolCallProgress(
             session_update="tool_call_update",
             tool_call_id=tc_id,
@@ -205,6 +216,9 @@ def make_tool_progress_cb(
 
     return _tool_progress
 
+
+# A helper someone (or its parent) ended on purpose: the card says "Stopped", not a failure.
+_STOPPED_STATUSES = frozenset({"interrupted", "stopped", "cancelled", "canceled"})
 
 _HELPER_STEP_EVENTS = {"subagent.tool", "subagent.thinking", "subagent.progress", "subagent.tool_done"}
 
@@ -229,6 +243,10 @@ def build_helper_meta(
     elif event_type == "subagent.complete":
         status = str(kwargs.get("status") or "").lower()
         kind = "done" if status in ("", "ok", "completed") else "failed"
+        if status in _STOPPED_STATUSES and not preview:
+            preview = "Stopped"
+        elif status in _STOPPED_STATUSES:
+            preview = "Stopped"
     else:
         return None
     meta: Dict[str, Any] = {"event": kind}
@@ -242,10 +260,14 @@ def build_helper_meta(
         ("duration_seconds", "durationSeconds"),
         ("summary", "summary"),
         ("delegation_id", "delegationId"),
+        ("title", "title"),
     ):
         value = kwargs.get(src)
         if value is not None and value != "":
             meta[dst] = value
+    started = kwargs.get("started_at")
+    if isinstance(started, (int, float)) and started > 0:
+        meta["startedAt"] = int(round(float(started) * 1000))
     if preview:
         meta["text"] = str(preview)[:300]
     if name:
