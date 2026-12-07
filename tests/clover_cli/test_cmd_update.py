@@ -94,6 +94,29 @@ def _isolate_update_homes(_hermetic_environment, tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def _never_leave_a_desktop_app_running(_isolate_update_homes, monkeypatch):
+    """cmd_update's desktop step installs and launches the real app in the temp
+    home. Tests that need it patch it themselves; every other test gets a no-op,
+    and whatever still starts from the temp home is stopped at teardown."""
+    from clover_cli import update_cmd
+
+    monkeypatch.setattr(update_cmd, "_swap_to_prebuilt_desktop", lambda: True)
+    monkeypatch.setattr(update_cmd, "_swap_to_prebuilt_desktop_fresh", lambda: True)
+    yield
+    try:
+        import psutil
+    except ImportError:
+        return
+    home = str(_isolate_update_homes)
+    for proc in psutil.process_iter(["pid", "exe"]):
+        try:
+            if (proc.info.get("exe") or "").startswith(home):
+                proc.kill()
+        except psutil.Error:
+            pass
+
+
 @pytest.fixture
 def mock_args():
     return SimpleNamespace()
