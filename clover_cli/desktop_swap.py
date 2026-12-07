@@ -116,6 +116,8 @@ class SwapContext:
     # The Apps & features entry (Windows): writer(values) sets HKCU\\...\\Uninstall\\CloverDesktop, deleter() removes it.
     uninstall_writer: Optional[Callable[[dict], None]] = None
     uninstall_deleter: Optional[Callable[[], None]] = None
+    # reader() -> the entry's values before the swap, or None when there is none (rollback puts exactly that back).
+    uninstall_reader: Optional[Callable[[], Optional[dict]]] = None
     desktop_app: bool = True  # config.yaml updates.desktop_app
     # Windows .lnk seams (tests: no COM on Linux). reader(path) -> target;
     # writer(exe, places) points each shortcut at exe.
@@ -821,6 +823,25 @@ def _write_uninstall_entry(values: dict) -> None:
         pass
 
 
+def _read_uninstall_entry() -> Optional[dict]:
+    try:
+        import winreg  # type: ignore
+        out: dict = {}
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0, winreg.KEY_READ) as k:
+            i = 0
+            while True:
+                try:
+                    name, value, kind = winreg.EnumValue(k, i)
+                except OSError:
+                    break
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ, winreg.REG_DWORD):
+                    out[name] = value
+                i += 1
+        return out or None
+    except (ImportError, OSError):
+        return None
+
+
 def _delete_uninstall_entry() -> None:
     try:
         import winreg  # type: ignore
@@ -837,6 +858,27 @@ def write_apps_and_features_entry(ctx: SwapContext, root: Path, exe: Path, versi
         (ctx.uninstall_writer or _write_uninstall_entry)(uninstall_entry(root, exe, version))
     except Exception:  # noqa: BLE001 - best effort, like the Run key
         pass
+
+
+def read_apps_and_features_entry(ctx: SwapContext) -> Optional[dict]:
+    """The entry as it is now (None when absent or not Windows), saved before the swap rewrites it."""
+    if _os(ctx) != "windows":
+        return None
+    try:
+        return (ctx.uninstall_reader or _read_uninstall_entry)()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def restore_apps_and_features_entry(ctx: SwapContext, previous: Optional[dict]) -> None:
+    """Rollback: exactly the entry from before the swap, or none if there was none."""
+    if previous:
+        try:
+            (ctx.uninstall_writer or _write_uninstall_entry)(dict(previous))
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        remove_apps_and_features_entry(ctx)
 
 
 def remove_apps_and_features_entry(ctx: SwapContext) -> None:
@@ -1352,6 +1394,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         for p in places:
             if p.is_file():
                 old_targets[str(p)] = _lnk_reader(ctx)(p)
+    previous_uninstall = read_apps_and_features_entry(ctx)  # before launch, like the launchers
     errors: List[str] = []
     replaced: List[dict] = []
     try:
@@ -1439,6 +1482,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
         "launchers": launchers,
         "replaced_launchers": replaced,
         "launcher_targets": old_targets,
+        "previous_uninstall": previous_uninstall,
         "removed": removed,
         "previous": str(previous) if previous else None,
         "reclaimed": reclaimed,
@@ -1496,7 +1540,7 @@ def _rollback(ctx: SwapContext, rec: dict) -> SwapResult:
         else:
             missing.append(r["path"])
     if _os(rec.get("platform") or ctx) == "windows":
-        remove_apps_and_features_entry(ctx)
+        restore_apps_and_features_entry(ctx, rec.get("previous_uninstall"))
         lnks = {*rec.get("launchers", []), *(r["path"] for r in rec.get("replaced_launchers", [])),
                 *(r["path"] for r in rec.get("removed", []) if r["id"].startswith("windows-shortcut:"))}
         repair_windows_shortcuts(ctx, sorted(Path(p) for p in lnks), rec.get("launcher_targets") or {})
