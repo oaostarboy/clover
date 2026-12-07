@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.18 | Clover C2.1.18 | 2026-12-06
+
+- While your Clover works, the desktop app shows one short live line, and its charm acts out what it is doing.
+- New charms start on Clover and each gets its own fresh profile, while sharing your skills.
+- Charm names come from the "You are ..." line. Pairing a phone now prints a link, not a code.
+- Helper cards close when their helper is gone, and show the real start time and a clear title.
+- Charm colours are in spectrum order, with Sky added.
+- Check-in reports now arrive as plain messages, with no job-name heading.
+
 ## 2.1.17 | Clover C2.1.17 | 2026-12-05
 
 - The desktop app now shows the same version as the iPhone app: 2.1.17.
