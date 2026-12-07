@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.19 | Clover C2.1.19 | 2026-12-07
+
+- If a reply is cut off, the chat now says so and offers Retry. Stop keeps the text already written.
+- Check-ins no longer hang for 15 minutes when a permission card has no one to answer it.
+- The Clover host is no longer open to the whole network, and bad input no longer crashes it.
+- Windows: the window buttons are on the right, and Clover has a proper uninstall in Apps & features.
+- Usage analytics are asked first. French fixes. Lower idle CPU in the desktop app.
+- Mac: real rounded window corners. Charm faces on the iPhone lock screen (needs iPhone build 125).
+
 ## 2.1.18 | Clover C2.1.18 | 2026-12-06
 
 - While your Clover works, the desktop app shows one short live line, and its charm acts out what it is doing.
