@@ -103,9 +103,27 @@ def _mcp_names() -> list[str]:
         return []
 
 
+def _himalaya_config_paths() -> list[Path]:
+    """Where himalaya keeps its config on this OS (plus HIMALAYA_CONFIG)."""
+    paths: list[Path] = []
+    explicit = os.environ.get("HIMALAYA_CONFIG")
+    if explicit:
+        paths.append(Path(explicit).expanduser())
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    bases = [Path(xdg)] if xdg else []
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            bases.append(Path(appdata))
+    if not xdg:
+        bases.append(Path.home() / ".config")
+    for base in bases:
+        paths.append(base / "himalaya" / "config.toml")
+    return paths
+
+
 def _himalaya_configured() -> bool:
-    for base in (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"),):
-        cfg = base / "himalaya" / "config.toml"
+    for cfg in _himalaya_config_paths():
         try:
             if "[accounts." in cfg.read_text(encoding="utf-8"):
                 return True
