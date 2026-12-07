@@ -547,8 +547,12 @@ def _default_process_lister(root: Optional[Path] = None) -> list:
     out: list = []
     try:
         import psutil
-        for p in psutil.process_iter(["exe"]):
+        for p in psutil.process_iter(["exe", "status"]):
             try:
+                # A zombie is dead (its parent has not waited on it yet): it
+                # holds no files and cannot be stopped, so it is not "running".
+                if p.info.get("status") == psutil.STATUS_ZOMBIE:
+                    continue
                 out.append((p.pid, p.info.get("exe") or ""))
             except Exception:
                 pass

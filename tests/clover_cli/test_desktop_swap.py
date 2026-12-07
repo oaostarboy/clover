@@ -1541,3 +1541,19 @@ def test_macos_swap_failed_start_restores_old_app_in_applications(env, tmp_path,
     assert r.status == "kept_old"
     assert (root / "Contents" / "MacOS" / "Clover").read_text() == "old-2.1.17"
     assert not (env.home / "Applications" / "Clover.app").exists()
+
+
+def test_default_lister_ignores_zombies(tmp_path, monkeypatch):
+    """A dead child its parent has not waited on is a zombie: psutil can still
+    report its exe path, but nothing is running. It must not count as 'still
+    running' (rollback then wrongly says 'some parts could not be restored')."""
+    import psutil
+    root = tmp_path / "app"
+    exe = str(root / "clover-desktop")
+
+    class P:
+        def __init__(self, pid, status):
+            self.pid, self.info = pid, {"exe": exe, "status": status}
+
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [P(1, psutil.STATUS_ZOMBIE), P(2, psutil.STATUS_SLEEPING)])
+    assert [pid for pid, _ in ds._default_process_lister(root)] == [2]
