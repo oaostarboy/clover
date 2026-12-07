@@ -1462,3 +1462,82 @@ def test_update_stays_in_process_when_desktop_swap_unchanged(env, monkeypatch):
         had_desktop_app_before_update=True,
     ) is True
     assert seen == [1]
+
+
+# ── macOS: the app lives in /Applications, not only ~/Applications ─────────
+
+def _mac_layout(env, tmp_path, *, where="system", bid=None):
+    sys_apps = tmp_path / "fake-Applications"
+    sys_apps.mkdir(exist_ok=True)
+    (env.home / "Applications").mkdir(exist_ok=True)
+    folder = sys_apps if where == "system" else env.home / "Applications"
+    old = _mac_app(folder / "Clover.app", bid or ds.APP_ID)
+    (old / "Contents" / "MacOS" / "Clover").write_text("old-2.1.17")
+    top = _mac_app(tmp_path / "x" / "Clover.app", ds.APP_ID)
+    (top / "Contents" / "MacOS" / "Clover").write_text("new-2.1.18")
+    entry = {"exec": "Clover.app/Contents/MacOS/Clover", "sha256": "0" * 64}
+    ctx = env.ctx(platform_key="macos-universal", system_applications=sys_apps)
+    return sys_apps, old, top, entry, ctx
+
+
+def test_macos_install_root_is_where_the_app_really_is(env, tmp_path):
+    sys_apps, old, top, entry, ctx = _mac_layout(env, tmp_path)
+    assert ds.install_root(ctx) == sys_apps / "Clover.app"
+    home_app = _mac_app(env.home / "Applications" / "Clover.app", ds.APP_ID)
+    assert ds.install_root(ctx) == sys_apps / "Clover.app"  # /Applications wins
+    shutil.rmtree(old)
+    assert ds.install_root(ctx) == home_app
+
+
+def test_macos_install_root_defaults_to_writable_system_folder_else_home(env, tmp_path):
+    sys_apps = tmp_path / "fake-Applications"
+    sys_apps.mkdir()
+    ctx = env.ctx(platform_key="macos-universal", system_applications=sys_apps)
+    assert ds.install_root(ctx) == sys_apps / "Clover.app"
+    sys_apps.chmod(0o555)
+    try:
+        if not os.access(sys_apps, os.W_OK):
+            assert ds.install_root(ctx) == env.home / "Applications" / "Clover.app"
+    finally:
+        sys_apps.chmod(0o755)
+
+
+def test_macos_swap_quits_running_old_app_in_applications_and_replaces_in_place(env, tmp_path, monkeypatch):
+    sys_apps, old, top, entry, ctx = _mac_layout(env, tmp_path)
+    root = sys_apps / "Clover.app"
+    alive = {7001: str(root / "Contents" / "MacOS" / "Clover"),
+             7002: str(root / "Contents" / "Frameworks" / "Helper")}
+    killed: list = []
+
+    def killer(pid, force):
+        killed.append(pid)
+        alive.pop(pid, None)
+    ctx.process_lister = lambda: list(alive.items())
+    ctx.process_killer = killer
+    seen = {}
+
+    def fake_launch(c, exe):
+        seen["old_running_at_launch"] = bool(alive)  # single-instance lock needs this False
+        seen["exe"] = exe
+        return True, "up"
+    monkeypatch.setattr(ds, "launch_and_confirm", fake_launch)
+    r = ds._install_confirm_remove(ctx, top, root, "2.1.18", entry)
+    assert r.status == "installed", (r.message, r.detail)
+    assert {7001, 7002} <= set(killed)
+    assert seen["old_running_at_launch"] is False
+    assert seen["exe"] == root / "Contents" / "MacOS" / "Clover"
+    assert (root / "Contents" / "MacOS" / "Clover").read_text() == "new-2.1.18"
+    assert not (env.home / "Applications" / "Clover.app").exists()
+
+
+def test_macos_swap_failed_start_restores_old_app_in_applications(env, tmp_path, monkeypatch):
+    sys_apps, old, top, entry, ctx = _mac_layout(env, tmp_path)
+    root = sys_apps / "Clover.app"
+    alive = {7001: str(root / "Contents" / "MacOS" / "Clover")}
+    ctx.process_lister = lambda: list(alive.items())
+    ctx.process_killer = lambda pid, force: alive.pop(pid, None)
+    monkeypatch.setattr(ds, "launch_and_confirm", lambda c, exe: (False, "exited with code 0"))
+    r = ds._install_confirm_remove(ctx, top, root, "2.1.18", entry)
+    assert r.status == "kept_old"
+    assert (root / "Contents" / "MacOS" / "Clover").read_text() == "old-2.1.17"
+    assert not (env.home / "Applications" / "Clover.app").exists()

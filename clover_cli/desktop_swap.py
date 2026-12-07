@@ -169,7 +169,42 @@ def install_root(ctx: SwapContext) -> Path:
         return _xdg_data(ctx) / "clover-desktop" / "app"
     if os_ == "windows":
         return _local_appdata(ctx) / "Programs" / "Clover Desktop"
-    return ctx.home / "Applications" / "Clover.app"
+    return _mac_install_root(ctx)
+
+
+def _mac_install_root(ctx: SwapContext) -> Path:
+    """Where the Mac app really is: /Applications first, then ~/Applications
+    (our app or a retired one by bundle id). Nothing installed: /Applications
+    when we can write there without sudo, else ~/Applications."""
+    system = ctx.system_applications / "Clover.app"
+    user = ctx.home / "Applications" / "Clover.app"
+    for app in (system, user):
+        if app.is_dir() and _bundle_id(app) in ({APP_ID} | RETIRED_APP_IDS):
+            return app
+    if system.exists() or user.exists():  # someone else's app: keep it visible to the foreign-app guard
+        return user if user.exists() and not system.exists() else system
+    if ctx.system_applications.is_dir() and os.access(ctx.system_applications, os.W_OK):
+        return system
+    return user
+
+
+def _quit_mac_app(ctx: SwapContext, root: Path) -> None:
+    """Ask a running Mac app to quit like a user would (osascript), wait up to
+    15 s; stop_processes_under then force-stops whatever is left."""
+    if sys.platform != "darwin" or _os(ctx) != "macos":
+        return
+    lister = getattr(ctx, "process_lister", None) or (lambda: _default_process_lister(root))
+    if not any(_exe_under(exe, root) for _, exe in lister()):
+        return
+    bid = _bundle_id(root) or APP_ID
+    try:
+        _run(ctx, ["osascript", "-e", f'quit app id "{bid}"'], capture_output=True, timeout=20,
+             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    end = time.monotonic() + 15
+    while time.monotonic() < end and any(_exe_under(exe, root) for _, exe in lister()):
+        _sleep(0.5)
 
 
 def app_executable(ctx: SwapContext, root: Optional[Path] = None) -> Path:
@@ -1209,6 +1244,7 @@ def _install_confirm_remove(ctx: SwapContext, top: Path, root: Path, version: st
 
     displaced_id = OLD_APP_ID
     if root.exists():
+        _quit_mac_app(ctx, root)
         stop_processes_under(root, ctx)
         displaced_id = _bundle_id(root) or OLD_APP_ID
         if _os(ctx) == "macos" and _bundle_id(root) in RETIRED_APP_IDS:
