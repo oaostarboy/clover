@@ -35,13 +35,17 @@ class Registry:
     def deleter(self) -> None:
         self.values = {}
 
+    def reader(self):
+        return dict(self.values) if self.values else None
+
 
 def _ctx(env, monkeypatch, registry: Registry, **kw):
     ctx, old_exe, start, desk, new_root = _win(env, monkeypatch, **kw)
 
     def make():
         base = ctx()
-        return ds.SwapContext(**{**base.__dict__, "uninstall_writer": registry.writer, "uninstall_deleter": registry.deleter})
+        return ds.SwapContext(**{**base.__dict__, "uninstall_writer": registry.writer, "uninstall_deleter": registry.deleter,
+                                   "uninstall_reader": registry.reader})
 
     return make, new_root
 
@@ -99,3 +103,19 @@ def test_linux_swap_writes_no_registry_entry(env):
     ctx = env.ctx(uninstall_writer=registry.writer, uninstall_deleter=registry.deleter)
     assert ds.swap_desktop(ctx).status == "installed"
     assert registry.values == {}
+
+
+OLD_ENTRY = {"DisplayName": "Clover", "DisplayVersion": "2.1.19", "Publisher": "Clover",
+             "InstallLocation": "C:\\old", "UninstallString": '"C:\\old\\clover-desktop.exe" --uninstall',
+             "NoModify": 1, "NoRepair": 1}
+
+
+def test_windows_rollback_puts_back_the_old_apps_and_features_entry(env, monkeypatch):
+    registry = Registry()
+    registry.values = dict(OLD_ENTRY)  # the old app had its own entry
+    make, _ = _ctx(env, monkeypatch, registry)
+    assert ds.swap_desktop(make()).status == "installed"
+    assert registry.values["DisplayVersion"] == VERSION.split("-")[0]
+    ds.stop_launched(env.launched)
+    assert ds.rollback(make()).status == "rolled_back"
+    assert registry.values == OLD_ENTRY
