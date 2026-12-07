@@ -138,3 +138,36 @@ def test_yes_reply_sees_mirrored_offer(home):
     joined = "\n".join(str(m.get("content")) for m in msgs)
     assert offer in joined
     assert msgs[-1]["role"] == "user"
+
+
+def _toml(d, name="config.toml"):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text('[accounts.w]\nemail = "a@b.c"\n')
+
+
+def test_himalaya_windows_appdata(home, monkeypatch):
+    monkeypatch.setattr(cs.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(home / "Roaming"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home / "h"))
+    monkeypatch.setenv("USERPROFILE", str(home / "h"))
+    assert cs.connected()["mail"] is False
+    _toml(home / "Roaming" / "himalaya")
+    assert cs.connected()["mail"] is True
+
+
+def test_himalaya_config_env_wins(home, monkeypatch):
+    monkeypatch.setattr(cs.sys, "platform", "linux")
+    monkeypatch.setenv("HIMALAYA_CONFIG", str(home / "custom" / "h.toml"))
+    _toml(home / "custom", "h.toml")
+    assert cs.connected()["mail"] is True
+
+
+def test_himalaya_linux_default_dot_config(home, monkeypatch):
+    monkeypatch.setattr(cs.sys, "platform", "darwin")
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home / "h"))
+    monkeypatch.setattr(cs.Path, "home", classmethod(lambda c: home / "h"))
+    assert cs.connected()["mail"] is False
+    _toml(home / "h" / ".config" / "himalaya")
+    assert cs.connected()["mail"] is True
