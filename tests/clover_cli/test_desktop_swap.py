@@ -1557,3 +1557,12 @@ def test_default_lister_ignores_zombies(tmp_path, monkeypatch):
 
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [P(1, psutil.STATUS_ZOMBIE), P(2, psutil.STATUS_SLEEPING)])
     assert [pid for pid, _ in ds._default_process_lister(root)] == [2]
+
+
+def test_failure_messages_say_what_to_do_next():
+    """Every 'stays as it is' message must end with a next step the owner can take."""
+    for msg in (ds.MSG_NO_CREDENTIAL, ds.MSG_START, ds.MSG_NO_DISPLAY, ds.MSG_DOWNLOAD):
+        low = msg.lower()
+        assert "/update" in msg or "ask" in low or "contact" in low, msg
+    assert "github" not in ds.MSG_NO_CREDENTIAL.lower()
+    assert "close the clover app" in ds.MSG_START.lower()

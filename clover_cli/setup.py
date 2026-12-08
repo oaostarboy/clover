@@ -496,6 +496,43 @@ def _offer_first_chat(config: dict) -> None:
         print(f"   Start it yourself: clover chat -q \"{first}\"")
 
 
+def _desktop_offer_possible() -> bool:
+    """Only offer on a real terminal, with a screen, when the app is not installed yet."""
+    import os
+    if os.environ.get("CI") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    try:
+        from clover_cli import desktop_swap
+        return not desktop_swap.prebuilt_app_installed()
+    except Exception:
+        return False
+
+
+def _install_desktop_app() -> str:
+    from clover_cli import desktop_swap
+    from clover_constants import get_clover_home
+
+    ctx = desktop_swap.context_from_install(Path(__file__).resolve().parent.parent, clover_home=get_clover_home())
+    return desktop_swap.swap_desktop(ctx).message
+
+
+def _offer_desktop_app() -> None:
+    """One yes/no: install the Clover desktop app now, instead of a separate command."""
+    if not _desktop_offer_possible():
+        return
+    print()
+    if not prompt_yes_no("Install the Clover desktop app on this computer now?", True):
+        print_info("Later: run  clover desktop --install")
+        return
+    try:
+        print_info("Getting the desktop app… this takes a minute.")
+        print_info(_install_desktop_app())
+    except Exception:
+        print_warning("Could not install the desktop app right now. Try later: clover desktop --install")
+
+
 def _print_quick_done(provider_ready: bool, config: dict | None = None) -> None:
     """Short end screen for the quick-start path."""
     from clover_cli import lucky
@@ -510,6 +547,7 @@ def _print_quick_done(provider_ready: bool, config: dict | None = None) -> None:
                 f"{color('clover doctor', Colors.GREEN)}         Check that everything works",
             ],
         )
+        _offer_desktop_app()
         _offer_first_chat(config or {})
     else:
         lucky.rail("No luck yet? Add an AI service later with clover model.")

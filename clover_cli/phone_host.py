@@ -331,11 +331,19 @@ NOT_OWNER_TEXT = "Only the owner can pair a phone with this assistant."
 
 
 def pair_reply(clover_home: Path, *, paths: Optional[HostPaths] = None, port: int = HOST_PORT,
-               run=subprocess.run, answers=host_answers, approver=start_approver) -> str:
-    """What ``/pair`` answers: a fresh link, or the one command that installs the host."""
+               run=subprocess.run, answers=host_answers, approver=start_approver,
+               can_setup: Callable[[], bool] = lambda: host_asset_name() is not None and bool(shutil.which("systemctl"))) -> str:
+    """What ``/pair`` answers: a fresh link. Installs the phone host first when it is missing."""
     binary = find_host_binary(paths)
     if binary is None or not answers(port):
-        return NO_HOST_TEXT
+        if not can_setup():
+            return NO_HOST_TEXT
+        lines: list = []
+        rc = setup(clover_home, paths=paths, port=port, run=run, answers=answers, out=lines.append,
+                   approver=lambda info: None)
+        binary = find_host_binary(paths)
+        if rc != 0 or binary is None or not answers(port):
+            return "\n".join([*lines[-2:], "", NO_HOST_TEXT]).strip()
     try:
         info = pairing_info(binary, port, run=run)
     except Exception as exc:
