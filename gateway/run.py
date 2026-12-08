@@ -447,6 +447,8 @@ _GATEWAY_AUTH_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+_GATEWAY_NO_PROVIDER_RE = re.compile(r"no\s+llm\s+provider\s+configured", re.IGNORECASE)
+
 _GATEWAY_RATE_LIMIT_RE = re.compile(
     r"(rate\s+limit|rate-limited|\b429\b|quota|usage\s+limit)",
     re.IGNORECASE,
@@ -757,8 +759,16 @@ def _gateway_provider_error_reply(text: str) -> str:
     """Map raw provider/API errors to a short user-safe Telegram reply."""
     if _GATEWAY_AUTH_ERROR_RE.search(text):
         return (
-            "⚠️ Provider authentication failed. Check the configured credentials; "
-            "raw provider details are in the gateway logs."
+            "⚠️ Provider authentication failed: your AI sign-in has expired or "
+            "was removed. Sign in again: on the computer, open a terminal and "
+            "run `clover model`, pick your provider, and approve the sign-in "
+            "in the browser. Chat will work again right after."
+        )
+    if _GATEWAY_NO_PROVIDER_RE.search(text):
+        return (
+            "⚠️ Clover isn't signed in to an AI provider yet. Sign in: on the "
+            "computer, open a terminal, run `clover model`, pick your provider "
+            "and approve the sign-in in the browser."
         )
     if _GATEWAY_PROVIDER_POLICY_RE.search(text):
         return (
@@ -782,6 +792,7 @@ _GATEWAY_PROVIDER_ERROR_SHAPE_RE = re.compile(
     r"^\s*(\W*\s*)?("
     r"api\s+(?:call\s+)?failed"
     r"|provider\s+authentication\s+failed"
+    r"|no\s+llm\s+provider\s+configured"
     r"|non-retryable\s+error"
     r"|rate\s+limited\s+after\s+\d+\s+retries"
     r"|error\s+code\s*:"

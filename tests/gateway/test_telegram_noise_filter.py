@@ -296,7 +296,7 @@ def test_telegram_final_response_redacts_auth_secrets():
     sanitized = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
 
     assert "authentication failed" in sanitized.lower()
-    assert "check the configured credentials" in sanitized.lower()
+    assert "sign in again" in sanitized.lower()
     assert "sk-live" not in sanitized
 
 
