@@ -135,7 +135,7 @@ def test_pair_reply_text_is_plain_and_tappable():
 
 
 def test_pair_reply_without_host_gives_setup_command(tmp_path):
-    out = ph.pair_reply(tmp_path, paths=ph.HostPaths(home=tmp_path), answers=lambda p: False)
+    out = ph.pair_reply(tmp_path, paths=ph.HostPaths(home=tmp_path), answers=lambda p: False, can_setup=lambda: False)
     assert "clover phone setup" in out
 
 
@@ -285,3 +285,26 @@ def test_setup_on_desktop_os_points_to_desktop_app(tmp_path, monkeypatch):
     out = []
     assert ph.setup(tmp_path, paths=ph.HostPaths(home=tmp_path), out=out.append) == 1
     assert "desktop app" in out[0]
+
+
+def test_pair_reply_sets_up_the_host_itself_when_missing(tmp_path, monkeypatch):
+    """/pair on a computer without the phone host installs it, then answers with the link."""
+    state = {"up": False}
+    paths = ph.HostPaths(home=tmp_path)
+    monkeypatch.setattr(ph, "setup", lambda *a, **k: state.update(up=True) or 0)
+    monkeypatch.setattr(ph, "find_host_binary", lambda p=None: tmp_path / "host" if state["up"] else None)
+    monkeypatch.setattr(ph, "pairing_info", lambda *a, **k: INFO)
+    out = ph.pair_reply(tmp_path, paths=paths, answers=lambda p: state["up"], approver=lambda i: None,
+                        can_setup=lambda: True)
+    assert state["up"] and INFO["link"] in out
+    assert "clover phone setup" not in out
+
+
+def test_pair_reply_setup_failure_says_what_failed(tmp_path, monkeypatch):
+    def failing(clover_home, **k):
+        k["out"]("Couldn't download the host: offline")
+        return 1
+    monkeypatch.setattr(ph, "setup", failing)
+    out = ph.pair_reply(tmp_path, paths=ph.HostPaths(home=tmp_path), answers=lambda p: False,
+                        can_setup=lambda: True)
+    assert "offline" in out and "clover phone setup" in out
