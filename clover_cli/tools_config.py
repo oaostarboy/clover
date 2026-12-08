@@ -702,8 +702,8 @@ def _resolved_cua_driver_cmd() -> Optional[str]:
 def _cua_driver_env() -> dict:
     """cua-driver child env with the Clover telemetry policy applied.
 
-    Delegates to ``cua_backend.cua_driver_child_env`` (telemetry disabled by
-    default; user opt-in via ``computer_use.cua_telemetry``). Falls back to the
+    Delegates to ``cua_backend.cua_driver_child_env`` (cua-driver telemetry
+    is always disabled). Falls back to the
     current environment if the helper can't be imported, so install/status
     never break on a telemetry-helper error.
     """

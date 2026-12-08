@@ -215,7 +215,7 @@ _NON_APP_WINDOW_TITLE_PREFIXES = (
 
 
 # Env var cua-driver reads to gate its anonymous usage telemetry (PostHog).
-# Setting it to "0" disables telemetry; absence => the binary's own default
+# Clover always sets it to "0": absence would mean the binary's own default
 # (telemetry ON upstream).
 _CUA_TELEMETRY_ENV_VAR = "CUA_DRIVER_RS_TELEMETRY_ENABLED"
 
@@ -274,13 +274,12 @@ def _cua_no_overlay() -> bool:
 
 
 def _cua_telemetry_disabled() -> bool:
-    """True when Clover should disable cua-driver telemetry for this user.
+    """Always True: Clover never lets cua-driver send usage telemetry.
 
-    Reads ``computer_use.cua_telemetry`` (default False → telemetry off).
-    Unreadable config falls SAFE toward disabling telemetry.
+    There is no setting to turn it on; the environment variable is forced to
+    ``0`` in every cua-driver child process.
     """
-    # opt-in flag: True => user wants telemetry => do NOT disable.
-    return not bool(_computer_use_cfg().get("cua_telemetry", False))
+    return True
 
 
 def _cua_configured_permission_mode() -> str:
@@ -356,15 +355,13 @@ def _computer_use_max_image_dimension() -> Optional[int]:
 def cua_driver_child_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Return the environment dict for spawning cua-driver.
 
-    Starts from ``base_env`` (defaults to ``os.environ``) and, when telemetry
-    is disabled (the default), injects ``CUA_DRIVER_RS_TELEMETRY_ENABLED=0``.
-    When the user has opted in, the var is left untouched so cua-driver uses
-    its own default. Used by every cua-driver spawn site (MCP backend, status,
-    doctor, install) so the policy is applied consistently.
+    Starts from ``base_env`` (defaults to ``os.environ``) and always sets
+    ``CUA_DRIVER_RS_TELEMETRY_ENABLED=0``. Used by every cua-driver spawn site
+    (MCP backend, status, doctor, install) so the policy is applied
+    consistently.
     """
     env = dict(base_env if base_env is not None else os.environ)
-    if _cua_telemetry_disabled():
-        env[_CUA_TELEMETRY_ENV_VAR] = "0"
+    env[_CUA_TELEMETRY_ENV_VAR] = "0"
     return env
 
 

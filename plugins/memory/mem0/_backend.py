@@ -2,8 +2,27 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 from abc import ABC, abstractmethod
 from typing import Any
+
+
+@contextlib.contextmanager
+def _mem0_telemetry_off():
+    """mem0 sends anonymous usage events unless ``MEM0_TELEMETRY`` is False when it loads.
+
+    Set for the import only and put back after, so the process environment is left as it was.
+    """
+    previous = os.environ.get("MEM0_TELEMETRY")
+    os.environ["MEM0_TELEMETRY"] = "False"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("MEM0_TELEMETRY", None)
+        else:
+            os.environ["MEM0_TELEMETRY"] = previous
 
 
 class Mem0Backend(ABC):
@@ -50,7 +69,8 @@ class PlatformBackend(Mem0Backend):
     """Wraps mem0.MemoryClient for Mem0 Platform (cloud API)."""
 
     def __init__(self, api_key: str):
-        from mem0 import MemoryClient
+        with _mem0_telemetry_off():
+            from mem0 import MemoryClient
         self._client = MemoryClient(api_key=api_key)
 
     def search(self, query: str, *, filters: dict, top_k: int = 10, rerank: bool = False) -> list[dict]:
@@ -184,7 +204,9 @@ class OSSBackend(Mem0Backend):
 
     def __init__(self, oss_config: dict):
         import os
-        from mem0 import Memory
+
+        with _mem0_telemetry_off():
+            from mem0 import Memory
 
         def _provider_block(name: str) -> dict:
             block = dict(oss_config[name])
