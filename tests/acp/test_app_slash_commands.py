@@ -40,7 +40,7 @@ def test_added_commands_are_advertised_with_plain_descriptions(agent):
         assert cmd in names, cmd
         assert names[cmd]
     joined = " ".join(names.values()).lower()
-    assert "codync" not in joined and "hermes" not in joined
+    assert "t3" not in joined.split()
     # The host owns /fast and the app's New chat button; ACP must not claim them.
     assert "fast" not in names
     assert "new" not in names

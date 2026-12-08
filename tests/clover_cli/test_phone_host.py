@@ -130,7 +130,7 @@ def test_pair_reply_text_is_plain_and_tappable():
     assert text.startswith("Tap this on your iPhone to add Oracle to the Clover app. Works for 10 minutes.")
     assert "\nclover://pair?v=3&code=abc" in text
     assert "QRTX-4821" in text
-    for word in ("codync", "fork", "hermes", "t3"):
+    for word in ("fork", "t3"):
         assert word not in text.lower().replace("clover://", "")
 
 

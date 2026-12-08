@@ -897,7 +897,7 @@ _SHORT_PROVIDERS = {
     "xai": "xAI", "xai-oauth": "xAI", "grok": "xAI",
     "openai": "OpenAI", "openai-codex": "OpenAI", "codex": "OpenAI",
     "anthropic": "Anthropic", "claude": "Anthropic", "claude-code": "Anthropic",
-    "openrouter": "OpenRouter", "nous": "Nous", "gemini": "Google",
+    "openrouter": "OpenRouter", "gemini": "Google",
     "google": "Google", "deepseek": "DeepSeek", "custom": "custom",
     "ollama": "custom", "lmstudio": "custom", "vllm": "custom",
 }
