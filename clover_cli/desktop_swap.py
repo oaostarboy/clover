@@ -64,12 +64,12 @@ OLD_LINUX_LAUNCHER = "clover.desktop"
 USER_DATA_DIRNAME = "Clover Desktop"  # the app's data folder; see CONTRACT.md "Data"
 
 MSG_NO_CREDENTIAL = (
-    "Your desktop app stays as it is for now: this computer has no GitHub sign-in Clover can use."
+    "Your desktop app stays as it is for now: this computer could not get the new app. Nothing is lost. Send /update again, and if it still fails, ask your Clover contact."
 )
 MSG_NOT_SHIPPED = "Your desktop app stays as it is: there is no new desktop app for this computer yet."
 MSG_DOWNLOAD = "Your desktop app stays as it is: the new one could not be downloaded, try /update again later."
 MSG_VERIFY = "Your desktop app stays as it is: the new download failed its safety check."
-MSG_START = "Your desktop app stays as it is: the new one did not start, so nothing was changed."
+MSG_START = "Your desktop app stays as it is: the new one did not start, so nothing was changed. Close the Clover app if it is open, then send /update again."
 MSG_START_LEFTOVERS = ("Your desktop app stays as it is: the new one did not start, but its files could not "
                        "all be removed. Delete {paths} by hand.")
 MSG_NO_DISPLAY = "Your desktop app stays as it is: open your desktop session and run /update again."
