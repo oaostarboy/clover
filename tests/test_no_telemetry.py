@@ -13,7 +13,7 @@ FORBIDDEN = [
     "us.i." + "post", "cloud" + "front.net/capture",
 ]
 SUFFIXES = {".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".json", ".toml", ".yaml", ".yml", ".html"}
-SKIP_DIRS = {"node_modules", ".git", "tests", "tests-js", "docs", "locales"}
+SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "site-packages", "dist-packages", "tests", "tests-js", "docs", "locales"}
 SKIP_FILES = {"package-lock.json", "uv.lock", "RELEASE_NOTES.md"}
 # Names that only appear in order to switch a third-party library's own telemetry off, or as a catalog entry for a
 # service the user may connect themselves.
