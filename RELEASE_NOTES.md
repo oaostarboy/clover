@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.20 | Clover C2.1.20 | 2026-12-08
+
+- No more leftover old-brand wording anywhere in the desktop app.
+- Windows: undoing an update keeps Clover in Apps & features.
+- Windows: uninstalling now removes the app folder and the Start-menu shortcut too. Your chats and data stay.
+- Still new from 2.1.19: a cut-off reply says so and offers Retry, and check-ins no longer hang on a permission card.
+- Still new from 2.1.19: the Clover host is closed to the rest of the network, and Mac windows have rounded corners.
+
 ## 2.1.19 | Clover C2.1.19 | 2026-12-07
 
 - If a reply is cut off, the chat now says so and offers Retry. Stop keeps the text already written.
