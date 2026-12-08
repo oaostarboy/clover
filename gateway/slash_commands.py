@@ -2159,6 +2159,17 @@ class GatewaySlashCommandsMixin:
             return phone_host.NOT_OWNER_TEXT
         return await asyncio.to_thread(phone_host.pair_reply, get_clover_home())
 
+    async def _handle_connect_command(self, event: MessageEvent) -> str:
+        """Handle /connect — one-tap sign-in links for email, calendar, files and work tools. Owner only."""
+        import asyncio
+        from clover_cli import phone_host
+        from clover_cli.slash_exec import CommandContext, execute_command
+
+        if getattr(event, "internal", False) or not self._proactive_caller_is_admin(event.source):
+            return phone_host.NOT_OWNER_TEXT
+        ctx = CommandContext(surface="gateway", args=event.get_command_args())
+        return (await asyncio.to_thread(execute_command, "connect", ctx)).text
+
     async def _handle_version_command(self, event: MessageEvent) -> str:
         """Handle /version — show the running Clover version."""
         from clover_cli.slash_exec import CommandContext, execute_command

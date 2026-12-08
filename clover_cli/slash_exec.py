@@ -246,7 +246,16 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
 # Registry + resolution
 # ---------------------------------------------------------------------------
 
+def _exec_connect(ctx: CommandContext) -> CommandReply:
+    """Core /connect text: list tools, or give a one-tap sign-in link."""
+    from clover_cli.connectors import connect_reply
+
+    text, data = connect_reply(ctx.args, redirect_uri=ctx.options.get("redirect_uri"))
+    return CommandReply(text, data=data)
+
+
 EXECUTORS: dict[str, Callable[[CommandContext], CommandReply]] = {
+    "connect": _exec_connect,
     "version": _exec_version,
     "egress": _exec_egress,
     "profile": _exec_profile,
