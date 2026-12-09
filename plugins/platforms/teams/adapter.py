@@ -443,11 +443,19 @@ def check_requirements() -> bool:
     ``is_connected``/``validate_config``.  The ACTIVE lazy-installer is
     ``check_teams_requirements`` (registered as ``ensure_deps_fn``).
     """
+    if _graph_mode():  # Graph sign-in route needs only the stdlib
+        return True
     return TEAMS_SDK_AVAILABLE and AIOHTTP_AVAILABLE
+
+
+def _graph_mode() -> bool:
+    return os.getenv("TEAMS_AUTH_MODE", "").strip().lower() == "graph"
 
 
 def validate_config(config) -> bool:
     """Return True when the config has the minimum required credentials."""
+    if _graph_mode():
+        return True
     extra = getattr(config, "extra", {}) or {}
     client_id = os.getenv("TEAMS_CLIENT_ID") or extra.get("client_id", "")
     client_secret = _get_scoped_secret("TEAMS_CLIENT_SECRET") or extra.get("client_secret", "")
@@ -471,6 +479,8 @@ def _env_enablement() -> dict | None:
     The special ``home_channel`` key in the returned dict becomes a proper
     ``HomeChannel`` dataclass on the ``PlatformConfig`` via the core hook.
     """
+    if _graph_mode():
+        return {"auth_mode": "graph"}
     client_id = os.getenv("TEAMS_CLIENT_ID", "").strip()
     client_secret = _get_scoped_secret("TEAMS_CLIENT_SECRET", "").strip()
     tenant_id = os.getenv("TEAMS_TENANT_ID", "").strip()
@@ -733,6 +743,8 @@ def check_teams_requirements() -> bool:
     ``App is not None`` means symbols are already bound — ``TEAMS_SDK_AVAILABLE``
     alone can be True from ``find_spec`` without an import having run yet.
     """
+    if _graph_mode():
+        return True
     if App is not None and AIOHTTP_AVAILABLE:
         return True
 
@@ -1533,6 +1545,25 @@ class TeamsAdapter(BasePlatformAdapter):
 
 # ── Interactive setup ─────────────────────────────────────────────────────────
 
+def connect_flow(ctx=None):
+    """One-tap Microsoft sign-in used by ``clover gateway connect teams``."""
+    try:
+        from .graph import connect_flow as _flow
+    except ImportError:  # loaded outside the package
+        from graph import connect_flow as _flow  # type: ignore
+    return _flow(ctx)
+
+
+def _adapter_factory(cfg):
+    if _graph_mode() or (getattr(cfg, "extra", None) or {}).get("auth_mode") == "graph":
+        try:
+            from .graph_adapter import TeamsGraphAdapter
+        except ImportError:
+            from graph_adapter import TeamsGraphAdapter  # type: ignore
+        return TeamsGraphAdapter(cfg)
+    return TeamsAdapter(cfg)
+
+
 def interactive_setup() -> None:
     """Guide the user through Teams setup using the Teams CLI."""
     from clover_cli.config import (
@@ -1546,6 +1577,13 @@ def interactive_setup() -> None:
         print_success,
         print_warning,
     )
+
+    print_info("Easiest: sign in with your work Microsoft account (no tokens to paste).")
+    if not prompt_yes_no("Use your own Azure bot with pasted credentials instead (advanced)?", False):
+        from clover_cli.gateway_connect import run_connect
+        if run_connect("teams") == 0:
+            print_success("Teams connected. Restart the gateway: clover gateway restart")
+        return
 
     existing_id = get_env_value("TEAMS_CLIENT_ID")
     if existing_id:
@@ -1630,7 +1668,7 @@ def register(ctx) -> None:
     ctx.register_platform(
         name="teams",
         label="Microsoft Teams",
-        adapter_factory=lambda cfg: TeamsAdapter(cfg),
+        adapter_factory=_adapter_factory,
         # PASSIVE probe — deps importable right now?  Never installs, so
         # status displays / config loading can call it freely.
         check_fn=check_requirements,
