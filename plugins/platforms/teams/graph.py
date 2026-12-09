@@ -15,20 +15,19 @@ Docs:
   https://learn.microsoft.com/graph/api/chat-list-messages
   https://learn.microsoft.com/graph/api/chat-post-messages
 
-Borrowed: the PKCE S256 + loopback pattern follows Microsoft's own MSAL
-samples (MIT, github.com/AzureAD/microsoft-authentication-library-for-python);
-no code copied, only the protocol shape.
+Sign-in, code exchange, refresh and the token cache use Microsoft's own MSAL
+library (``msal.PublicClientApplication``: ``initiate_auth_code_flow`` /
+``acquire_token_by_auth_code_flow`` / ``acquire_token_silent`` with a
+``SerializableTokenCache``).  Only the loopback listener that catches the
+redirect is ours, because MSAL's ``acquire_token_interactive`` needs a local
+browser and a headless gateway has none.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import html
 import json
 import os
-import secrets
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,8 +39,8 @@ from typing import Callable, Optional
 CLIENT_ID = "c4e434ed-a1b9-4f09-88a3-56c29a4829ab"
 LOGIN_BASE = "https://login.microsoftonline.com"
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
-SCOPES = ["offline_access", "openid", "email", "User.Read",
-          "Chat.ReadWrite", "ChatMessage.Send"]
+# MSAL adds openid/profile/offline_access itself and rejects them if passed.
+SCOPES = ["User.Read", "Chat.ReadWrite", "ChatMessage.Send"]
 TOKEN_FILE = "auth/microsoft-teams.json"
 
 
@@ -73,43 +72,33 @@ def _plain_ms_error(body: str) -> str:
     return text.strip()[:300] or "Microsoft returned an error."
 
 
-def pkce_pair() -> tuple[str, str]:
-    verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode()
-    challenge = base64.urlsafe_b64encode(
-        hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    return verifier, challenge
-
-
-def build_auth_url(redirect_uri: str, challenge: str, state: str,
-                   login_base: str = LOGIN_BASE, client_id: str = CLIENT_ID) -> str:
-    q = urllib.parse.urlencode({
-        "client_id": client_id, "response_type": "code",
-        "redirect_uri": redirect_uri, "response_mode": "query",
-        "scope": " ".join(SCOPES), "state": state,
-        "code_challenge": challenge, "code_challenge_method": "S256",
-        "prompt": "select_account",
-    })
-    return f"{login_base}/common/oauth2/v2.0/authorize?{q}"
-
-
-def _post_form(url: str, form: dict) -> dict:
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode(),
-                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+def _load_msal():
+    """Import msal, lazily installing the small ``platform.teams_graph`` extra."""
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        raise TeamsGraphError(_plain_ms_error(e.read().decode("utf-8", "replace"))) from None
-    except urllib.error.URLError as e:
-        raise TeamsGraphError(f"Could not reach Microsoft: {e.reason}") from None
+        import msal
+        return msal
+    except ImportError:
+        from tools.lazy_deps import ensure
+        ensure("platform.teams_graph", prompt=False)
+        import msal
+        return msal
 
 
-def exchange_code(code: str, verifier: str, redirect_uri: str,
-                  login_base: str = LOGIN_BASE) -> dict:
-    return _post_form(f"{login_base}/common/oauth2/v2.0/token", {
-        "client_id": CLIENT_ID, "grant_type": "authorization_code", "code": code,
-        "redirect_uri": redirect_uri, "code_verifier": verifier,
-        "scope": " ".join(SCOPES)})
+def make_app(cache, login_base: str = LOGIN_BASE):
+    """A public-client MSAL app.  ``login_base`` other than Microsoft's is only
+    used by tests (a fake identity provider) and goes through OIDC discovery."""
+    msal = _load_msal()
+    if login_base == LOGIN_BASE:
+        return msal.PublicClientApplication(
+            CLIENT_ID, authority=f"{LOGIN_BASE}/common", token_cache=cache)
+    return msal.PublicClientApplication(
+        CLIENT_ID, oidc_authority=f"{login_base}/common/v2.0", token_cache=cache)
+
+
+def _msal_error(result: dict) -> str:
+    return _plain_ms_error(json.dumps({
+        "error": result.get("error", ""),
+        "error_description": result.get("error_description", "")}))
 
 
 class LoopbackCapture:
@@ -150,37 +139,54 @@ class LoopbackCapture:
         self.server.shutdown(); self.server.server_close()
 
 
+def _graph_call(graph_base: str, method: str, path: str, token: str,
+                body: Optional[dict] = None) -> dict:
+    url = path if path.startswith("http") else graph_base + path
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        raise TeamsGraphError(_plain_ms_error(e.read().decode("utf-8", "replace"))) from None
+    except urllib.error.URLError as e:
+        raise TeamsGraphError(f"Could not reach Microsoft: {e.reason}") from None
+
+
 class TokenStore:
+    """MSAL ``SerializableTokenCache`` persisted to one 0600 file."""
+
     def __init__(self, home: Path) -> None:
         self.path = Path(home) / TOKEN_FILE
 
-    def load(self) -> dict:
+    def load(self):
+        msal = _load_msal()
+        cache = msal.SerializableTokenCache()
         try:
-            return json.loads(self.path.read_text())
+            cache.deserialize(self.path.read_text())
         except Exception:
-            return {}
+            pass
+        return cache
 
-    def save(self, data: dict) -> None:
+    def save(self, cache) -> None:
+        if not cache.has_state_changed and self.path.exists():
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
+            f.write(cache.serialize())
         os.replace(tmp, self.path)
         os.chmod(self.path, 0o600)
 
-
-def token_record(tok: dict, old: Optional[dict] = None, **extra) -> dict:
-    rec = dict(old or {})
-    rec.update(extra)
-    rec["access_token"] = tok["access_token"]
-    rec["refresh_token"] = tok.get("refresh_token") or rec.get("refresh_token", "")
-    rec["expires_at"] = time.time() + int(tok.get("expires_in", 3600)) - 60
-    return rec
+    def connected(self) -> bool:
+        return self.path.exists() and bool(self.load().find("RefreshToken"))
 
 
 class GraphClient:
-    """Minimal Graph client with automatic token refresh."""
+    """Minimal Graph client; MSAL does token refresh from the cache."""
 
     def __init__(self, home: Path, login_base: str = LOGIN_BASE,
                  graph_base: str = GRAPH_BASE) -> None:
@@ -188,31 +194,20 @@ class GraphClient:
         self.login_base, self.graph_base = login_base, graph_base
 
     def _token(self) -> str:
-        rec = self.store.load()
-        if not rec.get("refresh_token"):
+        cache = self.store.load()
+        app = make_app(cache, self.login_base)
+        accounts = app.get_accounts()
+        if not accounts:
             raise TeamsGraphError("Teams is not connected yet. Connect it from the app.")
-        if rec.get("access_token") and rec.get("expires_at", 0) > time.time():
-            return rec["access_token"]
-        tok = _post_form(f"{self.login_base}/common/oauth2/v2.0/token", {
-            "client_id": CLIENT_ID, "grant_type": "refresh_token",
-            "refresh_token": rec["refresh_token"], "scope": " ".join(SCOPES)})
-        rec = token_record(tok, rec)
-        self.store.save(rec)
-        return rec["access_token"]
+        res = app.acquire_token_silent(SCOPES, account=accounts[0])
+        self.store.save(cache)
+        if not res or "access_token" not in res:
+            raise TeamsGraphError(
+                _msal_error(res) if res else "Microsoft sign-in expired. Connect Teams again.")
+        return res["access_token"]
 
     def request(self, method: str, path: str, body: Optional[dict] = None) -> dict:
-        url = path if path.startswith("http") else self.graph_base + path
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers={
-            "Authorization": f"Bearer {self._token()}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                raw = r.read()
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as e:
-            raise TeamsGraphError(_plain_ms_error(e.read().decode("utf-8", "replace"))) from None
-        except urllib.error.URLError as e:
-            raise TeamsGraphError(f"Could not reach Microsoft: {e.reason}") from None
+        return _graph_call(self.graph_base, method, path, self._token(), body)
 
     def me(self) -> dict:
         return self.request("GET", "/me")
@@ -269,10 +264,19 @@ def connect_flow(ctx):
     timeout = float(ex.get("timeout", 300))
     cap = LoopbackCapture()
     try:
-        verifier, challenge = pkce_pair()
-        state = secrets.token_urlsafe(16)
-        yield {"step": "open_url",
-               "url": build_auth_url(cap.redirect_uri, challenge, state, login_base),
+        store = TokenStore(ctx.home)
+        cache = store.load()
+        try:
+            app = make_app(cache, login_base)
+            flow = app.initiate_auth_code_flow(
+                SCOPES, redirect_uri=cap.redirect_uri, prompt="select_account")
+        except Exception as e:  # discovery/network failure
+            yield {"step": "error", "text": f"Could not reach Microsoft: {e}"[:300]}
+            return
+        if "auth_uri" not in flow:
+            yield {"step": "error", "text": _msal_error(flow)}
+            return
+        yield {"step": "open_url", "url": flow["auth_uri"],
                "hint": "Sign in with your work Microsoft account and tap Accept."}
         yield {"step": "waiting", "text": "Waiting for Microsoft sign-in..."}
         res = cap.wait(timeout)
@@ -280,26 +284,31 @@ def connect_flow(ctx):
             yield {"step": "error", "text": "Microsoft sign-in timed out. Try again."}
             return
         if res.get("error"):
-            yield {"step": "error", "text": _plain_ms_error(
-                json.dumps({"error": res["error"],
-                            "error_description": res.get("error_description", "")}))}
+            yield {"step": "error", "text": _msal_error(res)}
             return
-        if res.get("state") != state or not res.get("code"):
+        if res.get("state") != flow.get("state") or not res.get("code"):
             yield {"step": "error", "text": "Microsoft sign-in did not match this request. Try again."}
             return
         try:
-            tok = exchange_code(res["code"], verifier, cap.redirect_uri, login_base)
-            client = GraphClient(ctx.home, login_base, graph_base)
+            tok = app.acquire_token_by_auth_code_flow(flow, res)
+        except ValueError:
+            yield {"step": "error", "text": "Microsoft sign-in did not match this request. Try again."}
+            return
+        except Exception as e:
+            yield {"step": "error", "text": f"Could not reach Microsoft: {e}"[:300]}
+            return
+        if "access_token" not in tok:
+            yield {"step": "error", "text": _msal_error(tok)}
+            return
+        try:
             ctx.home.mkdir(parents=True, exist_ok=True)
-            client.store.save(token_record(tok))
-            me = client.me()
-            # Chats need a work/school account; fail early and plainly.
-            client.request("GET", "/me/chats?$top=1")
+            # Chats need a work/school account; check before keeping the sign-in.
+            me = _graph_call(graph_base, "GET", "/me", tok["access_token"])
+            _graph_call(graph_base, "GET", "/me/chats?$top=1", tok["access_token"])
         except TeamsGraphError as e:
             yield {"step": "error", "text": str(e)}
             return
-        client.store.save(token_record(tok, client.store.load(), user_id=me.get("id", ""),
-                                       name=me.get("displayName", "")))
+        store.save(cache)
         ctx.save_env("TEAMS_AUTH_MODE", "graph")
         ctx.save_env("TEAMS_GRAPH_USER_ID", me.get("id", ""))
         ctx.save_env("TEAMS_ALLOWED_USERS", me.get("id", ""))
