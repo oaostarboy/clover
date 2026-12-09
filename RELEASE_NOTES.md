@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.27 | Clover C2.1.27 | 2026-12-09
+
+- Connections has about 40 more services (Notion, Stripe, Linear, Sentry and more): one tap, their own sign-in, with real logos.
+- Calendar, Drive and OneDrive show real data after you connect Gmail or Outlook.
+- Connections rows show what Clover read.
+- Mac: the firewall prompt is handled. Linux: the host starts on its own.
+- Charms read your email address without needing the system keyring.
+
 ## 2.1.26 | Clover C2.1.26 | 2026-12-09
 
 - The Connect buttons in Connections sign you in to Gmail and Outlook with one click: the sign-in page opens, you tap Allow, and Clover shows Connected.
