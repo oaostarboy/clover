@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.24 | Clover C2.1.24 | 2026-12-09
+
+- A new Liquid Glass look for the desktop app: solid, clear glass on pills, bars, menus and sheets.
+- Settings and the charm page are laid out like the iPhone.
+- Charms now says "1 connected" under its name when one computer is connected.
+- New charm goes straight to the list of charms to pick from.
+- The charm's face is bigger on its page.
+- Library is now called Creations.
+
 ## 2.1.23 | Clover C2.1.23 | 2026-12-09
 
 - Windows: snapping works. Press Win+Left or Win+Right, or drag the window to a screen edge.
