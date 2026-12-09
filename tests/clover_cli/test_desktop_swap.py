@@ -204,6 +204,25 @@ def env(tmp_path, monkeypatch):
     rel = Release(tmp_path)
     launched: list = []
 
+    # No test here may reach the machine's real systemctl/launchctl: they get a
+    # fake service manager that serves the unit file from the temp home.
+    real_run = ds._run
+
+    def fake_run(ctx, args, **kw):
+        if args and args[0] in ("systemctl", "launchctl"):
+            if ctx.command_log is not None:
+                ctx.command_log.append(list(args))
+            out = ""
+            if args[:3] == ["systemctl", "--user", "cat"]:
+                unit = home / ".config" / "systemd" / "user" / args[3]
+                if not unit.is_file():
+                    return subprocess.CompletedProcess(args, 1, "", "not found")
+                out = unit.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return real_run(ctx, args, **kw)
+
+    monkeypatch.setattr(ds, "_run", fake_run)
+
     def make_ctx(release=rel, token=TOKEN, **kw):
         base = dict(
             platform_key="linux-x64",
@@ -1588,3 +1607,41 @@ def test_credential_lookup_disables_every_helper_so_no_window_can_open(monkeypat
         i = c.index("credential")
         assert "credential.helper=" in c[:i] and "-c" in c[:i]
         assert "core.askPass=" in c[:i]
+
+
+# ── safety: tests never reach the real service manager ─────────────────────
+
+def test_guard_blocks_real_service_managers(request):
+    request.getfixturevalue("_no_real_service_manager")
+    for prog in ("systemctl", "launchctl", "sc.exe", "schtasks", "reg"):
+        with pytest.raises(RuntimeError, match="real"):
+            subprocess.run([prog, "--user", "disable", "--now", "x.service"], capture_output=True)
+        with pytest.raises(RuntimeError, match="real"):
+            subprocess.Popen(f"/usr/bin/{prog} x", shell=False)
+
+
+def test_rollback_of_a_test_install_never_touches_the_users_own_unit(env):
+    """A unit that merely MENTIONS the removed root (not its ExecStart), or whose
+    ExecStart is elsewhere, is never stopped, disabled or deleted."""
+    root = _new_root(env)
+    unit = env.home / ".config/systemd/user/clover-desktop-host.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Unit]\nDescription=copy of {root}\n[Service]\n"
+                    "ExecStart=/home/me/.local/share/clover-desktop/app/resources/clover-host/clover-host serve\n")
+    log: list = []
+    ctx = env.ctx(command_log=log, env={"XDG_CONFIG_HOME": str(env.home / ".config")})
+    assert ds.forget_registered_host(ctx, root) is False
+    assert unit.exists() and not any("disable" in c or "stop" in c for c in log)
+
+
+def test_forget_leaves_unit_alone_when_the_live_manager_runs_another_one(env, monkeypatch):
+    root = _new_root(env)
+    unit = env.home / ".config/systemd/user/clover-desktop-host.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\nExecStart={root}/clover-host serve\n")
+    log: list = []
+    monkeypatch.setattr(ds, "_run", lambda ctx, args, **kw: (log.append(list(args)) or
+        subprocess.CompletedProcess(args, 0, "[Service]\nExecStart=/opt/real/clover-host serve\n", "")))
+    ctx = env.ctx(command_log=None)
+    assert ds.forget_registered_host(ctx, root) is False
+    assert unit.exists() and ["systemctl", "--user", "disable", "--now", "clover-desktop-host.service"] not in log

@@ -748,6 +748,18 @@ def _delete_windows_run_value(name: str) -> None:
         pass
 
 
+def _exec_start_under(unit_text: str, root: Path) -> bool:
+    """True only when the unit's ExecStart program lives inside ``root``
+    (a path prefix check, not a substring search of the whole file)."""
+    for line in unit_text.splitlines():
+        line = line.strip()
+        if line.startswith("ExecStart="):
+            cmd = line[len("ExecStart="):].lstrip("@-:+!")
+            exe = _split_command(cmd)
+            return bool(exe) and _exe_under(exe[0], root)
+    return False
+
+
 def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
     """On rollback: stop and unregister the PC-side service the app set up,
     but only when its registration points INTO the removed ``root`` (a host
@@ -763,7 +775,13 @@ def forget_registered_host(ctx: SwapContext, root: Path) -> bool:
     try:
         if os_ == "linux":
             unit = _xdg_config(ctx) / "systemd" / "user" / HOST_SYSTEMD_UNIT
-            if not unit.is_file() or root_s not in unit.read_text(encoding="utf-8", errors="replace").lower():
+            if not unit.is_file() or not _exec_start_under(unit.read_text(encoding="utf-8", errors="replace"), root):
+                return False
+            # The manager must be running the SAME unit we just read; if it
+            # loaded another one (the user's real service), leave it alone.
+            live = _run(ctx, ["systemctl", "--user", "cat", HOST_SYSTEMD_UNIT], capture_output=True,
+                        text=True, timeout=15, stdin=subprocess.DEVNULL)
+            if live.returncode != 0 or not _exec_start_under(live.stdout or "", root):
                 return False
             _run(ctx, ["systemctl", "--user", "disable", "--now", HOST_SYSTEMD_UNIT],
                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
