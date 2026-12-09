@@ -15,6 +15,12 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.23 | Clover C2.1.23 | 2026-12-09
+
+- Windows: snapping works. Press Win+Left or Win+Right, or drag the window to a screen edge.
+- Ctrl+, (Cmd+, on a Mac) opens Settings.
+- Windows: double-click the top bar to maximize or restore with the normal Windows behavior.
+
 ## 2.1.22 | Clover C2.1.22 | 2026-12-09
 
 - Connect Gmail and Outlook with one tap: Settings, then Connections, then Connect. A new Connections list also covers calendar, files and other work apps.
