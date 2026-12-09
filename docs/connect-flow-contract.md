@@ -21,3 +21,7 @@ With `--json` each yielded step is printed as one JSON line:
 | `error` | `text` | plain reason; stop |
 
 The flow ends at the first `done` or `error`. Exit code is 0 only after `done`.
+
+## Provenance
+- WhatsApp: Baileys `connection.update` `qr` events (WhiskeySockets/Baileys, MIT), streamed as events like Evolution API's QR endpoint (Apache-2.0). The bridge already had `--pair-json`.
+- Signal: `signal-cli link` + `sgnl://linkdevice` URI pattern from bbernhard/signal-cli-rest-api `/v1/qrcodelink` (MIT). No code copied.

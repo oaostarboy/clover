@@ -102,13 +102,14 @@ def _read_answer(ctx: ConnectContext, field_name: str) -> str:
 
 
 def run_connect(platform: str, *, json_mode: bool = False, home: Optional[Path] = None,
-                out=None, stdin=None) -> int:
+                out=None, stdin=None, extra: Optional[dict] = None) -> int:
     """Run a flow, emitting steps to ``out``. Returns a process exit code."""
     out = out or sys.stdout
     if home is None:
         from clover_constants import get_clover_home
         home = get_clover_home()
-    ctx = ConnectContext(home=Path(home), json_mode=json_mode, stdin=stdin)
+    ctx = ConnectContext(home=Path(home), json_mode=json_mode, stdin=stdin,
+                         extra=dict(extra or {}))
 
     def emit(step: dict) -> None:
         out.write((json.dumps(step) if json_mode else _render_text(step)) + "\n")
