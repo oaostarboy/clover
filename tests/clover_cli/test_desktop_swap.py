@@ -1566,3 +1566,25 @@ def test_failure_messages_say_what_to_do_next():
         assert "/update" in msg or "ask" in low or "contact" in low, msg
     assert "github" not in ds.MSG_NO_CREDENTIAL.lower()
     assert "close the clover app" in ds.MSG_START.lower()
+
+
+def test_credential_lookup_disables_every_helper_so_no_window_can_open(monkeypatch):
+    """Git for Windows' 'Select a credential helper' window blocked `clover update` for
+    ~10 minutes. The release repo is public, so the lookup runs git with every helper
+    and askpass switched off (`-c credential.helper=` empty, `-c core.askPass=`)."""
+    import subprocess as sp
+    cmds = []
+
+    def fake_run(args, **kw):
+        cmds.append(list(args))
+        return sp.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    monkeypatch.setattr(ds.shutil, "which", lambda n: None)
+    assert ds.git_credential_token({}) is None
+    git_cmds = [c for c in cmds if c and c[0] == "git"]
+    assert git_cmds, "git credential fill was not run"
+    for c in git_cmds:
+        i = c.index("credential")
+        assert "credential.helper=" in c[:i] and "-c" in c[:i]
+        assert "core.askPass=" in c[:i]
