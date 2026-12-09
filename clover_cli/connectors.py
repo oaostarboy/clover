@@ -182,14 +182,14 @@ def _write(cid: str, data: dict) -> None:
     p = _path(cid)
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f)
     os.replace(tmp, p)
 
 
 def _read(cid: str) -> Optional[dict]:
     try:
-        return json.loads(_path(cid).read_text())
+        return json.loads(_path(cid).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -335,7 +335,7 @@ def _pending_path() -> Path:
 
 def _load_pending() -> dict:
     try:
-        return json.loads(_pending_path().read_text())
+        return json.loads(_pending_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -343,7 +343,7 @@ def _load_pending() -> dict:
 def _save_pending(p: dict) -> None:
     store_dir().mkdir(parents=True, exist_ok=True)
     fd = os.open(_pending_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(p, f)
 
 
