@@ -74,12 +74,12 @@ CATALOG: tuple[Connector, ...] = (
     Connector("google-drive", "Google Drive", "files", "oauth", "google-drive", "google",
               _GM + (_G + "drive.file",), "Open and save files Clover creates or you pick", aliases=("drive", "gdrive")),
     Connector("outlook", "Outlook", "email", "oauth", "microsoft-outlook", "microsoft",
-              ("offline_access", "openid", "email", "Mail.ReadWrite", "Mail.Send"),
+              ("offline_access", "openid", "email", "User.Read", "Mail.ReadWrite", "Mail.Send"),
               "Read and send email", aliases=("hotmail", "live", "microsoft 365", "m365", "office 365")),
     Connector("microsoft-calendar", "Microsoft Calendar", "calendar", "oauth", "microsoft-outlook", "microsoft",
-              ("offline_access", "openid", "email", "Calendars.ReadWrite"), "See and add events"),
+              ("offline_access", "openid", "email", "User.Read", "Calendars.ReadWrite"), "See and add events"),
     Connector("onedrive", "OneDrive", "files", "oauth", "microsoft-onedrive", "microsoft",
-              ("offline_access", "openid", "email", "Files.ReadWrite"), "Open and save files"),
+              ("offline_access", "openid", "email", "User.Read", "Files.ReadWrite"), "Open and save files"),
     Connector("icloud", "iCloud Mail", "email", "app_password", "apple-icloud",
               imap={"imap": ("imap.mail.me.com", 993), "smtp": ("smtp.mail.me.com", 587)},
               app_password_url="https://account.apple.com/account/manage/section/security",
@@ -481,8 +481,10 @@ _DONE_PAGE = (b"<!doctype html><meta charset=utf-8><meta name=viewport content='
               b"<h2>%s</h2><p>You can close this tab and go back to Clover.</p>")
 
 
-def start_signin_listener(post: Callable[[str, dict], dict] = _post_form, timeout: float = 600.0) -> str:
-    """Open a one-shot listener on 127.0.0.1 and return its redirect URI."""
+def start_signin_listener(post: Callable[[str, dict], dict] = _post_form, timeout: float = 600.0,
+                          host: str = "127.0.0.1") -> str:
+    """Open a one-shot listener on 127.0.0.1 and return its redirect URI (``host`` is the name the browser is sent to:
+    Microsoft accepts only ``localhost`` for a desktop app, Google takes the loopback address)."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -516,7 +518,7 @@ def start_signin_listener(post: Callable[[str, dict], dict] = _post_form, timeou
 
     threading.Thread(target=run, daemon=True).start()
     threading.Timer(timeout, srv.shutdown).start()
-    return f"http://127.0.0.1:{srv.server_address[1]}/clover-signin"
+    return f"http://{host}:{srv.server_address[1]}/clover-signin"
 
 
 # ---------------------------------------------------------------------------
@@ -583,7 +585,8 @@ def connect_reply(args: str, redirect_uri: Optional[str] = None) -> tuple[str, d
         try:
             if not client_id(c.provider):
                 raise NotSetUp(c.name)
-            s = begin_signin(cid, redirect_uri or start_signin_listener(), login_hint=email)
+            s = begin_signin(cid, redirect_uri or start_signin_listener(
+                host="localhost" if c.provider == "microsoft" else "127.0.0.1"), login_hint=email)
         except NotSetUp:
             return (f"{c.name} sign-in isn't set up yet on this Clover. It will be switched on in an update.",
                     {"id": cid, "status": NOT_SET_UP})

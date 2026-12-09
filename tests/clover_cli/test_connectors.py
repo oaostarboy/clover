@@ -180,3 +180,29 @@ def test_bundled_defaults_fill_in_the_client_when_config_has_none(monkeypatch, t
 def test_gmail_asks_for_modify_and_contacts_too():
     scopes = " ".join(cn._BY_ID["gmail"].scopes)
     assert "gmail.modify" in scopes and "contacts.readonly" in scopes and "gmail.send" in scopes
+
+
+def test_microsoft_signin_redirects_to_localhost_and_google_keeps_loopback_ip(monkeypatch):
+    monkeypatch.setenv("CLOVER_GOOGLE_CLIENT_ID", "g")
+    monkeypatch.setenv("CLOVER_MICROSOFT_CLIENT_ID", "m")
+    seen = []
+    real = cn.start_signin_listener
+
+    def spy(*a, **k):
+        uri = real(*a, **k)
+        seen.append(uri)
+        return uri
+    monkeypatch.setattr(cn, "start_signin_listener", spy)
+    _, data = cn.connect_reply("outlook")
+    assert seen[-1].startswith("http://localhost:") and seen[-1].endswith("/clover-signin")
+    assert "redirect_uri=http%3A%2F%2Flocalhost%3A" in data["url"]
+    cn.connect_reply("gmail")
+    assert seen[-1].startswith("http://127.0.0.1:")
+
+
+def test_outlook_and_calendar_scopes_include_the_profile_and_refresh():
+    for cid in ("outlook", "microsoft-calendar"):
+        scopes = cn._BY_ID[cid].scopes
+        assert "User.Read" in scopes and "offline_access" in scopes
+    assert "Mail.Send" in cn._BY_ID["outlook"].scopes and "Calendars.ReadWrite" in cn._BY_ID["microsoft-calendar"].scopes
+    assert cn._BY_ID["outlook"].provider == cn._BY_ID["microsoft-calendar"].provider == "microsoft"
