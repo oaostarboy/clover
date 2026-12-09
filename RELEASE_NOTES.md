@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.26 | Clover C2.1.26 | 2026-12-09
+
+- The Connect buttons in Connections sign you in to Gmail and Outlook with one click: the sign-in page opens, you tap Allow, and Clover shows Connected.
+- Connections is one tap from Settings.
+- Typing /connect no longer gives a pairing link.
+- Linux: the window shows the frosted glass behind it again.
+- Mac: no more crash pop-ups from the screen helper on unsigned builds.
+
 ## 2.1.25 | Clover C2.1.25 | 2026-12-09
 
 - The window buttons (close, minimize, zoom) work with the mouse again.
