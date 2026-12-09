@@ -223,6 +223,17 @@ def build_gateway_parser(
     # gateway setup
     gateway_subparsers.add_parser("setup", help="Configure messaging platforms")
 
+    # gateway connect <platform> [--json]
+    gateway_connect = gateway_subparsers.add_parser(
+        "connect",
+        help="Connect a messaging app by scanning a QR or following steps",
+    )
+    gateway_connect.add_argument("platform", help="Platform name, e.g. whatsapp, signal")
+    gateway_connect.add_argument(
+        "--json", action="store_true",
+        help="Emit one JSON step per line for apps to render",
+    )
+
     # gateway migrate-legacy
     gateway_migrate_legacy = gateway_subparsers.add_parser(
         "migrate-legacy",
