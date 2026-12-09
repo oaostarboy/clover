@@ -242,10 +242,10 @@ async def test_pair_command_is_owner_only(monkeypatch, tmp_path):
     assert await cls._handle_pair_command(_runner(True), ev) == ph.NOT_OWNER_TEXT
 
 
-def test_pair_is_a_registered_command_with_connect_alias():
+def test_pair_is_a_registered_command_and_connect_is_for_tools():
     from clover_cli.commands import resolve_command
     assert resolve_command("pair").name == "pair"
-    assert resolve_command("connect").name == "pair"
+    assert resolve_command("connect").name == "connect"
 
 
 # ── setup / uninstall (idempotent, no real systemd) ────────────────────────

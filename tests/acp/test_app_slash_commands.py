@@ -11,7 +11,7 @@ from acp_adapter.server import CloverACPAgent
 from acp_adapter.session import SessionManager
 
 ADDED = (
-    "update", "repair", "pair", "status", "usage", "stop", "retry", "undo",
+    "update", "repair", "pair", "connect", "status", "usage", "stop", "retry", "undo",
     "skills", "reload-skills", "personality", "reasoning", "proactive", "cron",
 )
 
@@ -76,7 +76,7 @@ def test_pair_uses_phone_host_reply_without_owner_gate(agent, manager, tmp_path,
         return "Open this on your iPhone: cloverapp://pair?code=ABC"
 
     with patch("clover_cli.phone_host.pair_reply", side_effect=fake_pair_reply):
-        reply = agent._handle_slash_command("/connect", _state(manager))
+        reply = agent._handle_slash_command("/pair", _state(manager))
     assert "cloverapp://pair?code=ABC" in reply
     assert str(seen["home"]) == str(tmp_path)
 

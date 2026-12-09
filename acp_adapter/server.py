@@ -622,6 +622,7 @@ class CloverACPAgent(acp.Agent):
         "proactive": "Turn proactive features on or off",
         "cron": "List scheduled jobs",
         "pair": "Get a link that adds this assistant to the Clover app",
+        "connect": "Connect Gmail, Outlook, calendars, Slack, Notion and more",
         "update": "Update Clover to the latest version",
         "repair": "Check and fix a broken install",
     }
@@ -678,13 +679,13 @@ class CloverACPAgent(acp.Agent):
         {"name": "proactive", "description": "Turn proactive features on or off", "input_hint": "on, off or status"},
         {"name": "cron", "description": "List scheduled jobs"},
         {"name": "pair", "description": "Get a link that adds this assistant to the Clover app"},
+        {"name": "connect", "description": "Connect Gmail, Outlook, calendars, Slack, Notion and more", "input_hint": "gmail, outlook, or your email address"},
         {"name": "update", "description": "Update Clover to the latest version", "input_hint": "check to only run the pre-check"},
         {"name": "repair", "description": "Check and fix a broken install"},
     )
 
     # Aliases typed in chat that map onto an advertised command.
     _COMMAND_ALIASES = {
-        "connect": "pair",
         "reload_skills": "reload-skills",
         "ctx": "context",
         "compact": "compress",
@@ -2449,6 +2450,7 @@ class CloverACPAgent(acp.Agent):
             "proactive": self._cmd_proactive,
             "cron": self._cmd_cron,
             "pair": self._cmd_pair,
+            "connect": self._cmd_connect,
             "help": self._cmd_help,
             "model": self._cmd_model,
             "tools": self._cmd_tools,
@@ -2755,6 +2757,11 @@ class CloverACPAgent(acp.Agent):
         from clover_constants import get_clover_home
 
         return phone_host.pair_reply(get_clover_home())
+
+    def _cmd_connect(self, args: str, state: SessionState) -> str:
+        from clover_cli.slash_exec import CommandContext, execute_command
+
+        return execute_command("connect", CommandContext(surface="app", args=args)).text
 
     def _cmd_status(self, args: str, state: SessionState) -> str:
         agent = state.agent
