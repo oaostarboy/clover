@@ -15,6 +15,12 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.25 | Clover C2.1.25 | 2026-12-09
+
+- The window buttons (close, minimize, zoom) work with the mouse again.
+- Linux: the window has real rounded corners, with no square edge around them.
+- Windows: phones connect over home Wi-Fi again, even when Windows calls the Wi-Fi Public.
+
 ## 2.1.24 | Clover C2.1.24 | 2026-12-09
 
 - A new Liquid Glass look for the desktop app: solid, clear glass on pills, bars, menus and sheets.
