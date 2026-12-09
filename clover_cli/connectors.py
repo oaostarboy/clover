@@ -223,17 +223,21 @@ def disconnect(cid: str) -> None:
 def _bundled(provider: str) -> dict:
     """Sign-in app details the desktop app ships (a file it writes at packaging time, never in git).
 
-    ``CLOVER_CONNECT_DEFAULTS`` names the file: ``{"google": {"client_id": ..., "client_secret": ...}, ...}``.
+    ``CLOVER_CONNECT_DEFAULTS`` names the file (else ``<home>/connect-defaults.json``): ``{"google": {"client_id": ..., "client_secret": ...}, ...}``.
     """
-    path = os.environ.get("CLOVER_CONNECT_DEFAULTS", "").strip()
-    if not path:
-        return {}
-    try:
-        with open(path, encoding="utf-8") as fh:
-            got = (json.load(fh) or {}).get(provider) or {}
-        return got if isinstance(got, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    paths = [os.environ.get("CLOVER_CONNECT_DEFAULTS", "").strip()]
+    paths += [str(_home() / "connect-defaults.json"), str(Path.home() / ".clover" / "connect-defaults.json")]
+    for path in paths:
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                got = (json.load(fh) or {}).get(provider) or {}
+            if isinstance(got, dict) and got:
+                return got
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def client_id(provider: str) -> str:
