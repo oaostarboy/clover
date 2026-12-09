@@ -1354,6 +1354,73 @@ def pytest_collection_modifyitems(config, items):  # noqa: D401 — pytest hook
             item.add_marker(skip_marker)
 
 
+# ── Never touch the real service manager ────────────────────────────────────
+# 2026-12-09: the desktop-swap tests ran the real `systemctl --user disable
+# --now clover-desktop-host.service` on a developer's PC and left the user's
+# own host service stopped and disabled. Any test that reaches a real
+# service manager now fails loudly, even if the code under test swallows the
+# error. A test that needs the call must patch the code's own runner
+# (e.g. ``desktop_swap._run``) or ``subprocess.Popen``/``run`` itself.
+_SERVICE_MANAGERS = frozenset({"systemctl", "launchctl", "sc", "sc.exe", "schtasks", "schtasks.exe", "reg", "reg.exe"})
+
+
+class RealServiceManagerCall(RuntimeError):
+    """A test tried to run the real systemctl/launchctl/sc/schtasks/reg."""
+
+
+_READ_ONLY_VERBS = frozenset({
+    "is-active", "is-enabled", "is-failed", "is-system-running", "status", "show", "cat",
+    "list-units", "list-unit-files", "list-timers", "show-environment", "--version", "version",
+    "print", "list", "query", "help",
+})
+
+
+def _service_manager_in(args) -> "str | None":
+    import shlex
+    if isinstance(args, (str, bytes, os.PathLike)):
+        try:
+            first = shlex.split(os.fsdecode(args))
+        except ValueError:
+            return None
+        first = first[0] if first else ""
+    else:
+        try:
+            first = os.fsdecode(next(iter(args)))
+        except (StopIteration, TypeError):
+            return None
+    name = os.path.basename(first.replace("\\", "/")).lower()
+    if name not in _SERVICE_MANAGERS:
+        return None
+    if not isinstance(args, (str, bytes, os.PathLike)):
+        verbs = [os.fsdecode(a) for a in list(args)[1:] if not os.fsdecode(a).startswith("--user")]
+        if verbs and verbs[0] in _READ_ONLY_VERBS and name != "reg":
+            return None  # read-only queries cannot stop or disable anything
+    return name
+
+
+@pytest.fixture(autouse=True)
+def _no_real_service_manager(request, monkeypatch):
+    import subprocess
+    if request.node.get_closest_marker("live_system_guard_bypass"):
+        yield []  # test spawns its own throwaway unit and says so explicitly
+        return
+    real_init = subprocess.Popen.__init__
+    attempts: list = []
+
+    def guarded(self, args, *a, **kw):
+        hit = _service_manager_in(args)
+        if hit:
+            attempts.append(list(args) if not isinstance(args, (str, bytes)) else args)
+            raise RealServiceManagerCall(
+                f"live-system guard: test tried to run the real {hit}: {args!r}. Patch the module's _run "
+                "(or subprocess.run) so no real service is touched."
+            )
+        return real_init(self, args, *a, **kw)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", guarded)
+    yield attempts
+
+
 @pytest.fixture(autouse=True)
 def _live_system_guard(request, monkeypatch):
     """Block real os.kill / systemctl / gateway-pid scans during tests.
@@ -2069,3 +2136,4 @@ def _reset_delegation_card_registries():
         _reg = getattr(_da, _name, None)
         if isinstance(_reg, dict):
             _reg.clear()
+
