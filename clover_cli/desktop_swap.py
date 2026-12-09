@@ -307,7 +307,10 @@ def git_credential_token(env: Optional[dict] = None) -> Optional[str]:
     env = _quiet_env(env or dict(os.environ))
     try:
         r = subprocess.run(
-            ["git", "credential", "fill"],
+            # The release repo is public: no helper is needed, and an empty `credential.helper`
+            # also switches off Git for Windows' "Select a credential helper" window, which
+            # waited for a click and froze `clover update` (GCM_INTERACTIVE does not stop it).
+            ["git", "-c", "credential.helper=", "-c", "core.askPass=", "credential", "fill"],
             input="protocol=https\nhost=github.com\n\n",
             capture_output=True, text=True, timeout=20, env=env,
         )
