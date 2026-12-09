@@ -66,7 +66,8 @@ _G = "https://www.googleapis.com/auth/"
 _GM = ("openid", "email")
 CATALOG: tuple[Connector, ...] = (
     Connector("gmail", "Gmail", "email", "oauth", "google-gmail", "google",
-              _GM + (_G + "gmail.readonly", _G + "gmail.send"),
+              _GM + (_G + "gmail.readonly", _G + "gmail.send", _G + "gmail.modify",
+                                  _G + "contacts.readonly"),
               "Read and send email", aliases=("google mail", "googlemail")),
     Connector("google-calendar", "Google Calendar", "calendar", "oauth", "google-calendar", "google",
               _GM + (_G + "calendar",), "See and add events", aliases=("gcal", "calendar")),
@@ -219,19 +220,37 @@ def disconnect(cid: str) -> None:
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
+def _bundled(provider: str) -> dict:
+    """Sign-in app details the desktop app ships (a file it writes at packaging time, never in git).
+
+    ``CLOVER_CONNECT_DEFAULTS`` names the file: ``{"google": {"client_id": ..., "client_secret": ...}, ...}``.
+    """
+    path = os.environ.get("CLOVER_CONNECT_DEFAULTS", "").strip()
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = (json.load(fh) or {}).get(provider) or {}
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def client_id(provider: str) -> str:
     v = os.environ.get(CLIENT_ID_ENV.get(provider, ""), "").strip()
     if v:
         return v
     try:
         from clover_cli.config import load_config
-        return str(((load_config().get("connections") or {}).get(provider) or {}).get("client_id") or "").strip()
+        v = str(((load_config().get("connections") or {}).get(provider) or {}).get("client_id") or "").strip()
     except Exception:
-        return ""
+        v = ""
+    return v or str(_bundled(provider).get("client_id") or "").strip()
 
 
 def client_secret(provider: str) -> str:
-    return os.environ.get(CLIENT_SECRET_ENV.get(provider, ""), "").strip()
+    v = os.environ.get(CLIENT_SECRET_ENV.get(provider, ""), "").strip()
+    return v or str(_bundled(provider).get("client_secret") or "").strip()
 
 
 # ---------------------------------------------------------------------------

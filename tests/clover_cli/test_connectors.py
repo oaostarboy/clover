@@ -160,3 +160,23 @@ async def test_gateway_connect_is_owner_only(monkeypatch):
     assert "Your connections" in await M._handle_connect_command(runner(True), ev)
     ev.internal = True
     assert await M._handle_connect_command(runner(True), ev) == phone_host.NOT_OWNER_TEXT
+
+
+def test_bundled_defaults_fill_in_the_client_when_config_has_none(monkeypatch, tmp_path):
+    monkeypatch.undo()  # use the real client_id(), not the env-only stand-in
+    monkeypatch.delenv("CLOVER_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CLOVER_GOOGLE_CLIENT_SECRET", raising=False)
+    f = tmp_path / "connect-defaults.json"
+    f.write_text(json.dumps({"google": {"client_id": "bundled.apps.googleusercontent.com", "client_secret": "s3"}}))
+    monkeypatch.setenv("CLOVER_CONNECT_DEFAULTS", str(f))
+    monkeypatch.setattr("clover_cli.config.load_config", lambda: {})
+    assert cn.client_id("google") == "bundled.apps.googleusercontent.com"
+    assert cn.client_secret("google") == "s3"
+    assert cn.client_id("microsoft") == ""  # not shipped: stays 'Not set up yet'
+    monkeypatch.setenv("CLOVER_GOOGLE_CLIENT_ID", "mine")
+    assert cn.client_id("google") == "mine"  # the user's own always wins
+
+
+def test_gmail_asks_for_modify_and_contacts_too():
+    scopes = " ".join(cn._BY_ID["gmail"].scopes)
+    assert "gmail.modify" in scopes and "contacts.readonly" in scopes and "gmail.send" in scopes
