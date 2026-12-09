@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.21 | Clover C2.1.21 | 2026-12-08
+
+- If one part of the desktop app breaks, you now see a clear message with a Copy details button and Reset view, not a blank window.
+- Windows: the minimize, maximize and close buttons work again with a click.
+- Windows: Clover now uses your existing Clover folder, so new charms no longer start an empty second one.
+- Windows: an unexpected background error is written to a log instead of opening an error box.
+- Still new from 2.1.20: no leftover old-brand wording, and uninstalling on Windows removes the app folder and the Start-menu shortcut.
+
 ## 2.1.20 | Clover C2.1.20 | 2026-12-08
 
 - No more leftover old-brand wording anywhere in the desktop app.
