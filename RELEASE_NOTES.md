@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.22 | Clover C2.1.22 | 2026-12-09
+
+- Connect Gmail and Outlook with one tap: Settings, then Connections, then Connect. A new Connections list also covers calendar, files and other work apps.
+- Pair your iPhone over Wi-Fi without a code, and the QR code now refreshes before it expires.
+- Keyboard shortcuts on Windows and Linux (Ctrl+N, K, comma, plus F11 for full screen), right-click menus, and Clover remembers where its window was and never opens off-screen.
+- Windows: closing the window tells you once that Clover keeps running in the tray. Native minimize, maximize and close buttons; double-click the top bar to maximize.
+- No usage tracking is sent anywhere, and the app and installer are smaller.
+- Fixes for several crashes, and the error screen is translated.
+
 ## 2.1.21 | Clover C2.1.21 | 2026-12-08
 
 - If one part of the desktop app breaks, you now see a clear message with a Copy details button and Reset view, not a blank window.
