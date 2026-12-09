@@ -143,7 +143,8 @@ def wait_for_start(token: str, code: str, base: str = API_BASE,
 
 def connect_flow(ctx: Any = None) -> Iterator[Dict[str, Any]]:
     """Generator driven by ``clover gateway connect telegram``."""
-    ctx = ctx if isinstance(ctx, dict) else (getattr(ctx, "__dict__", {}) or {})
+    if not isinstance(ctx, dict):  # ConnectContext from the dispatcher: options live in ctx.extra
+        ctx = dict(getattr(ctx, "extra", None) or {})
     base = ctx.get("api_base") or API_BASE
     timeout_s = ctx.get("start_timeout_s", START_TIMEOUT_S)
     poll_s = ctx.get("poll_s", 2)
@@ -167,7 +168,9 @@ def connect_flow(ctx: Any = None) -> Iterator[Dict[str, Any]]:
         check = validate_token(token, base)
         if check["ok"]:
             break
-        yield {"step": "error", "text": check["error"], "retry": True}
+        # The contract ends the flow at the first `error`, so a bad token is a
+        # `waiting` note and the field is asked again.
+        yield {"step": "waiting", "text": check["error"]}
     else:
         yield {"step": "error", "text": "Too many tries. Run the Telegram connect again when you have the token."}
         return

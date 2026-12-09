@@ -106,7 +106,7 @@ def test_full_flow_matches_code_only(api, monkeypatch):
     kinds = [s["step"] for s in steps]
     assert kinds[:3] == ["open_url", "qr", "ask"]
     assert steps[0]["url"] == "https://t.me/BotFather" and "Ant Clover" in steps[0]["hint"]
-    assert any(s["step"] == "error" and s.get("retry") for s in steps)   # bad token first
+    assert any(s["step"] == "waiting" and "token" in s["text"].lower() for s in steps)   # bad token first
     start = [s for s in steps if s["step"] == "open_url"][1]["url"]
     assert start == f"https://t.me/ant_clover_bot?start={codes[0]}"
     assert steps[-1] == {"step": "done", "account": "@ant_clover_bot"}
