@@ -2,7 +2,7 @@
 name: agent-merge-conflict-arbiter
 description: "Neutral arbiter for merge conflicts between two agents."
 version: 1.0.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

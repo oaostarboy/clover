@@ -1,4 +1,4 @@
-# Termux / Android dependency constraints for Clover Cognition.
+# Termux / Android dependency constraints for Clover.
 #
 # Usage:
 #   python -m pip install -e '.[termux]' -c constraints-termux.txt

@@ -5,7 +5,7 @@
   "`",
   "\u2139 The running gateway predates restart-safe reply delivery. The update continues: the gateway is restarted when it is idle (waiting up to a couple of minutes; if it stays busy the restart remains pending). An ordinary reply may be delivered once more during the first transition.",
   "  legacy: default (PID 1582): identified legacy runtime",
-  "\u2618 Updating Clover Cognition...",
+  "\u2618 Updating Clover...",
   "\u2192 Fleet: 1 running service(s) across profiles: default",
   "\u26a0 Updating from fork:",
   "  /Users/runner/work/clover-c1/clover-c1/.macos-native-origin.git",

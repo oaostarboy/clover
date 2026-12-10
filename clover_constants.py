@@ -1,4 +1,4 @@
-"""Shared constants for Clover Cognition.
+"""Shared constants for Clover.
 
 Import-safe module with no dependencies — can be imported from anywhere
 without risk of circular imports.

@@ -3,7 +3,7 @@ name: neuroskill-bci
 description: "Use live BCI cognitive and mood state from NeuroSkill."
 platforms: [linux, macos, windows]
 version: 1.0.0
-author: Clover Cognition + Clover Cognition
+author: Clover + Clover
 license: MIT
 metadata:
   clover:

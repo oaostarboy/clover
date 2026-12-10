@@ -2,7 +2,7 @@
 name: domain-intel
 description: Passive recon of subdomains, SSL certs, WHOIS, and DNS.
 version: 1.0.0
-author: FurkanL0, Clover Cognition
+author: FurkanL0, Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

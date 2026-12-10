@@ -124,7 +124,7 @@ type Story = StoryObj<typeof Poster>
 
 /**
  * Primary story. Full-bleed "Scout" scene (warrior approaching the giant),
- * minimal chrome, just the subtle `Clover Cognition` overlay at the bottom-right.
+ * minimal chrome, just the subtle `Clover` overlay at the bottom-right.
  * Screen-record one ~7s pass (two 3.6s slash cycles) → export as GIF →
  * attach to the pricing tweet.
  *
@@ -136,7 +136,7 @@ export const Vibe: Story = {
     aspect: 'square',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     variant: 'vibe'
   }
 }
@@ -147,7 +147,7 @@ export const VibeStory: Story = {
     aspect: 'story',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     variant: 'vibe'
   },
   name: 'Vibe · Story (9:16)'
@@ -159,7 +159,7 @@ export const VibeLandscape: Story = {
     aspect: 'landscape',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     variant: 'vibe'
   },
   name: 'Vibe · Landscape (16:9)'
@@ -171,7 +171,7 @@ export const VibePortrait: Story = {
     aspect: 'portrait',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     variant: 'vibe'
   },
   name: 'Vibe · Portrait (4:5)'
@@ -238,7 +238,7 @@ export const TierScout: Story = {
     aspect: 'square',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     src: SCOUT_SRC,
     tint: TIERS[0].tint,
     variant: 'vibe'
@@ -251,7 +251,7 @@ export const TierVisor: Story = {
     aspect: 'square',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     src: TIERS[1].src,
     tint: TIERS[1].tint,
     variant: 'vibe'
@@ -264,7 +264,7 @@ export const TierAngel: Story = {
     aspect: 'square',
     autoPlay: 'gentle',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     src: TIERS[2].src,
     tint: TIERS[2].tint,
     variant: 'vibe'
@@ -277,7 +277,7 @@ export const TierHerald: Story = {
     aspect: 'square',
     autoPlay: 'slash',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     src: TIERS[3].src,
     tint: TIERS[3].tint,
     variant: 'vibe'
@@ -290,7 +290,7 @@ export const TierMuse: Story = {
     aspect: 'square',
     autoPlay: 'gentle',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     src: TIERS[4].src,
     tint: TIERS[4].tint,
     variant: 'vibe'
@@ -409,7 +409,7 @@ export const VibeGentle: Story = {
     aspect: 'square',
     autoPlay: 'gentle',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     tint: '#88ccaa',
     variant: 'vibe'
   }
@@ -421,7 +421,7 @@ export const VibeAggressive: Story = {
     aspect: 'square',
     autoPlay: 'aggressive',
     scale: 1,
-    signature: 'Clover Cognition',
+    signature: 'Clover',
     tint: HIGHEST_TINT,
     variant: 'vibe'
   }

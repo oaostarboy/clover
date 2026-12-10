@@ -1,4 +1,4 @@
-"""ACP agent server — exposes Clover Cognition via the Agent Client Protocol."""
+"""ACP agent server — exposes Clover via the Agent Client Protocol."""
 
 from __future__ import annotations
 
@@ -2738,7 +2738,7 @@ class CloverACPAgent(acp.Agent):
         return f"Queued for the next turn. ({depth} queued)"
 
     def _cmd_version(self, args: str, state: SessionState) -> str:
-        return f"Clover Cognition v{CLOVER_VERSION}"
+        return f"Clover v{CLOVER_VERSION}"
 
     # ---- Commands shared with the messaging gateway ---------------------------
     # App chats reach `clover acp` only from devices the host has paired, and

@@ -1,5 +1,5 @@
 """
-A2A (Agent-to-Agent) plugin for Clover Cognition.
+A2A (Agent-to-Agent) plugin for Clover.
 
 Registers:
   - The ``a2a`` platform adapter (inbound: exposes Clover as an A2A agent,

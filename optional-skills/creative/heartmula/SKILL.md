@@ -2,7 +2,7 @@
 name: heartmula
 description: "HeartMuLa: Suno-like song generation from lyrics + tags."
 version: 1.0.0
-author: the maintainer (maintainer), Clover Cognition
+author: the maintainer (maintainer), Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

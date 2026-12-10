@@ -1,8 +1,8 @@
 ---
 name: clover-c1
-description: "Use, configure, extend, and orchestrate Clover Cognition."
+description: "Use, configure, extend, and orchestrate Clover."
 version: 3.2.0
-author: Clover Cognition + the maintainer
+author: Clover + the maintainer
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -12,9 +12,9 @@ metadata:
     related_skills: [claude-code, codex, opencode]
 ---
 
-# Clover Cognition
+# Clover
 
-Clover Cognition is an open-source AI agent framework by Anthony Nguyen that runs in your terminal, a native desktop app, messaging platforms, and IDEs. It's in the same category as Claude Code (Anthropic), Codex (OpenAI), and OpenClaw — autonomous coding and task-execution agents that use tool calling to interact with your system. Clover works with any LLM provider (OpenRouter, Anthropic, OpenAI, Google, DeepSeek, xAI, local models, and 20+ others) and runs on Linux, macOS, Windows, and WSL.
+Clover is an open-source AI agent framework by Anthony Nguyen that runs in your terminal, a native desktop app, messaging platforms, and IDEs. It's in the same category as Claude Code (Anthropic), Codex (OpenAI), and OpenClaw — autonomous coding and task-execution agents that use tool calling to interact with your system. Clover works with any LLM provider (OpenRouter, Anthropic, OpenAI, Google, DeepSeek, xAI, local models, and 20+ others) and runs on Linux, macOS, Windows, and WSL.
 
 What makes Clover different:
 

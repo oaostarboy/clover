@@ -1,6 +1,6 @@
 # Photon sidecar
 
-Small Node helper that bridges Clover Cognition to Photon's Spectrum SDK
+Small Node helper that bridges Clover to Photon's Spectrum SDK
 (`spectrum-ts`).  Clover is Python; Photon has no public HTTP
 send-message endpoint today; replies therefore go through this sidecar.
 

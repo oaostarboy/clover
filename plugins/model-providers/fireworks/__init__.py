@@ -29,7 +29,7 @@ fireworks = ProviderProfile(
     # credential rotation.
     default_headers={
         "HTTP-Referer": "",
-        "X-Title": "Clover Cognition",
+        "X-Title": "Clover",
         "User-Agent": f"CloverAgent/{_CLOVER_VERSION}",
     },
     # Auxiliary model for cheap tasks (compaction, title generation, vision).

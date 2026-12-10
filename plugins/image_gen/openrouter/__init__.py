@@ -1259,7 +1259,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             "Content-Type": "application/json",
             # OpenRouter attribution headers.
             "HTTP-Referer": "",
-            "X-Title": "Clover Cognition",
+            "X-Title": "Clover",
         }
         last_error: Optional[Dict[str, Any]] = None
         for i, model_id in enumerate(model_chain):

@@ -1,4 +1,4 @@
-# nix/packages.nix — Clover Cognition package built with uv2nix
+# nix/packages.nix — Clover package built with uv2nix
 { inputs, ... }:
 {
   perSystem =

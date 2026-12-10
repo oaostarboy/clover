@@ -2,7 +2,7 @@
 name: tldraw-offline
 description: Drive and script tldraw offline canvases with an agent.
 version: 1.0.0
-author: the maintainer + Clover Cognition
+author: the maintainer + Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

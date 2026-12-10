@@ -50,12 +50,12 @@ export const es: Translations = {
   },
 
   app: {
-    brand: "Clover Cognition",
+    brand: "Clover",
     brandShort: "HA",
     closeNavigation: "Cerrar navegación",
     closeModelTools: "Cerrar modelo y herramientas",
     footer: {
-      org: "Clover Cognition",
+      org: "Clover",
     },
     activeSessionsLabel: "Sesiones activas:",
     gatewayStatusLabel: "Estado del Gateway:",
@@ -603,7 +603,7 @@ export const es: Translations = {
         "Compartir en X abre una publicación predefinida en una nueva pestaña. Haz clic primero en Copiar imagen si quieres adjuntar la insignia 1200×630: X te permite pegarla directamente en el redactor del tuit. Descargar PNG guarda el archivo para usarlo en cualquier lugar.",
       clipboard_unsupported:
         "Este navegador no admite copiar imágenes al portapapeles: usa Descargar en su lugar.",
-      tweet_text: "Just unlocked {tier_part}\"{name}\" in Clover Cognition 🍀",
+      tweet_text: "Just unlocked {tier_part}\"{name}\" in Clover 🍀",
     },
   },
   kanban: {

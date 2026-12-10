@@ -208,7 +208,7 @@ stdenv.mkDerivation {
   };
 
   meta = with lib; {
-    description = "Native Electron desktop shell for Clover Cognition";
+    description = "Native Electron desktop shell for Clover";
     homepage = "";
     license = licenses.mit;
     platforms = platforms.unix;

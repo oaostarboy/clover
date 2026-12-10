@@ -74,7 +74,7 @@ def test_opencode_free_sends_clover_attribution(mock_openai):
         shared=False,
     )
     headers = _zen_call_headers(mock_openai)
-    assert headers.get("X-Title") == "Clover Cognition"
+    assert headers.get("X-Title") == "Clover"
     assert str(headers.get("User-Agent", "")).startswith("CloverAgent/")
 
 

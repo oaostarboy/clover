@@ -81,7 +81,7 @@ class TestBuildAnthropicClient:
             kwargs = mock_sdk.Anthropic.call_args[1]
             headers = kwargs["default_headers"]
             assert headers["HTTP-Referer"] == ""
-            assert headers["X-Title"] == "Clover Cognition"
+            assert headers["X-Title"] == "Clover"
             assert headers["User-Agent"].startswith("CloverAgent/")
             # Auth branch is unchanged: x-api-key via api_key, betas kept.
             assert kwargs["api_key"] == "sk-opencode-secret"

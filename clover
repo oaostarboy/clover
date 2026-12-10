@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Clover Cognition CLI launcher.
+Clover CLI launcher.
 
 This wrapper should behave like the installed `clover` command, including
 subcommands such as `gateway`, `cron`, and `doctor`.

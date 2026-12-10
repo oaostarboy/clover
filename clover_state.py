@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SQLite State Store for Clover Cognition.
+SQLite State Store for Clover.
 
 Provides persistent session storage with FTS5 full-text search, replacing
 the per-session JSONL file approach. Stores session metadata, full message

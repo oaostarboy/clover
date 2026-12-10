@@ -2,7 +2,7 @@
 name: openclaw-migration
 description: Import an OpenClaw setup (memories, skills) into Clover.
 version: 1.0.0
-author: Clover Cognition (Clover Cognition)
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -13,7 +13,7 @@ metadata:
 
 # OpenClaw -> Clover Migration
 
-Use this skill when a user wants to move their OpenClaw setup into Clover Cognition with minimal manual cleanup.
+Use this skill when a user wants to move their OpenClaw setup into Clover with minimal manual cleanup.
 
 ## CLI Command
 

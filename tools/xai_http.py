@@ -105,7 +105,7 @@ def clover_xai_default_headers() -> Dict[str, str]:
     """Default headers for OpenAI-SDK and raw HTTP clients talking to xAI.
 
     Replaces the OpenAI Python SDK's identifying ``User-Agent: OpenAI/Python …``
-    so chat/completions and Responses traffic is attributed as Clover Cognition,
+    so chat/completions and Responses traffic is attributed as Clover,
     matching the direct HTTP integrations (search, TTS, STT, image, video).
     """
     return {"User-Agent": clover_xai_user_agent()}

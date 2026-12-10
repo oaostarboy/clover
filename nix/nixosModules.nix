@@ -547,7 +547,7 @@
           # ══════════════════════════════════════════════════════════════════
           (lib.mkIf (!cfg.container.enable) {
             systemd.services.clover-c1 = {
-              description = "Clover Cognition Gateway";
+              description = "Clover Gateway";
               wantedBy = [ "multi-user.target" ];
               after = [ "network-online.target" ];
               wants = [ "network-online.target" ];
@@ -593,7 +593,7 @@
             virtualisation.docker.enable = lib.mkDefault (cfg.container.backend == "docker");
 
             systemd.services.clover-c1 = {
-              description = "Clover Cognition Gateway (container)";
+              description = "Clover Gateway (container)";
               wantedBy = [ "multi-user.target" ];
               after = [
                 "network-online.target"

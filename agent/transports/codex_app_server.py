@@ -160,7 +160,7 @@ class CodexAppServerClient:
     def initialize(
         self,
         client_name: str = "clover",
-        client_title: str = "Clover Cognition",
+        client_title: str = "Clover",
         client_version: str = "0.1",
         capabilities: Optional[dict] = None,
         timeout: float = 10.0,

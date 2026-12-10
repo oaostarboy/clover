@@ -1,7 +1,7 @@
 # Design System: Mintlify
 
 
-> **Clover Cognition — Implementation Notes**
+> **Clover — Implementation Notes**
 >
 > The original site uses proprietary fonts. For self-contained HTML output, use these CDN substitutes:
 > - **Primary:** `Inter` | **Mono:** `Geist Mono`

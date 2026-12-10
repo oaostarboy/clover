@@ -29,7 +29,7 @@ def test_paths_slugs_and_code_are_never_rewritten():
         "/home/u/agents/clover-c1/venv, GitHub oaostarboy/clover-c1, "
         "https://github.com/oaostarboy/clover-c1/pull/1, module clover_cli, "
         "env CLOVER_HOME. Run `clover-c1 --help` and:\n"
-        "```\ncd clover-c1 && echo Clover Cognition\n```\n"
+        "```\ncd clover-c1 && echo Clover\n```\n"
         "Plain clover-c1 in a sentence stays too."
     )
     body = _system_text(brief)[1]
@@ -41,7 +41,7 @@ def test_paths_slugs_and_code_are_never_rewritten():
         "clover_cli",
         "CLOVER_HOME",
         "`clover-c1 --help`",
-        "echo Clover Cognition",
+        "echo Clover",
         "Plain clover-c1 in a sentence",
     ):
         assert keep in body, keep
@@ -50,13 +50,13 @@ def test_paths_slugs_and_code_are_never_rewritten():
 
 def test_standalone_prose_brand_still_rewritten():
     body = _system_text(
-        "You are Clover Cognition. The Clover agent helps. I like Clover Cognition."
+        "You are Clover. The Clover agent helps. I like Clover."
     )[1]
     assert body == "You are Claude Code. The Claude Code helps. I like Claude Code."
 
 
 def test_brand_inside_identifier_or_path_untouched():
     s = aa._sanitize_oauth_system_prose
-    assert s("/x/Clover Cognition/y") == "/x/Clover Cognition/y"
-    assert s("Clover Cognition.app") == "Clover Cognition.app"
-    assert s("(Clover Cognition)") == "(Claude Code)"
+    assert s("/x/Clover/y") == "/x/Clover/y"
+    assert s("Clover.app") == "Clover.app"
+    assert s("(Clover)") == "(Claude Code)"

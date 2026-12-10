@@ -590,8 +590,8 @@ _CLAUDE_CODE_SYSTEM_PREFIX = "You are Claude Code, Anthropic's official CLI for 
 
 # Prose-only product-name substitutions for the OAuth system prompt.
 _OAUTH_PROSE_REPLACEMENTS = (
-    ("Clover Cognition", "Claude Code"),
     ("Clover agent", "Claude Code"),
+    ("Clover", "Claude Code"),
 )
 # Code spans (fenced or inline) are copied through untouched.
 _CODE_SPAN_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
@@ -891,7 +891,7 @@ def build_anthropic_client(
         kwargs["api_key"] = api_key
         kwargs["default_headers"] = {
             "HTTP-Referer": "",
-            "X-Title": "Clover Cognition",
+            "X-Title": "Clover",
             "User-Agent": f"CloverAgent/{_CLOVER_VERSION}",
             **( {"anthropic-beta": ",".join(common_betas)} if common_betas else {} )
         }
@@ -938,7 +938,7 @@ def build_anthropic_client(
         # the same set on top of whatever auth branch ran above.
         headers = dict(kwargs.get("default_headers") or {})
         headers.setdefault("HTTP-Referer", "")
-        headers.setdefault("X-Title", "Clover Cognition")
+        headers.setdefault("X-Title", "Clover")
         headers.setdefault("User-Agent", f"CloverAgent/{_CLOVER_VERSION}")
         kwargs["default_headers"] = headers
 

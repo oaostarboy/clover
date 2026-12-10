@@ -2,7 +2,7 @@
 name: council
 description: Convene an adversarial multi-model decision council.
 version: 0.1.0
-author: Anthony Nguyen (oaostarboy), Clover Cognition
+author: Anthony Nguyen (oaostarboy), Clover
 license: MIT
 platforms: [linux, macos]
 metadata:

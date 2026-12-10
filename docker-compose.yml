@@ -1,5 +1,5 @@
 #
-# docker-compose.yml for Clover Cognition
+# docker-compose.yml for Clover
 #
 # Usage:
 #   CLOVER_UID=$(id -u) CLOVER_GID=$(id -g) docker compose up -d

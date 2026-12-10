@@ -2,7 +2,7 @@
 name: parallel-cli
 description: Agent-native web search, deep research, and enrichment.
 version: 1.1.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

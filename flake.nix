@@ -1,5 +1,5 @@
 {
-  description = "Clover Cognition - AI agent framework by Anthony Nguyen";
+  description = "Clover - AI agent framework by Anthony Nguyen";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

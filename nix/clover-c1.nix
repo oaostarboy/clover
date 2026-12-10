@@ -1,4 +1,4 @@
-# nix/clover-c1.nix — Overridable Clover Cognition package
+# nix/clover-c1.nix — Overridable Clover package
 #
 # callPackage auto-wires nixpkgs args; flake inputs are passed explicitly.
 # Users override via:

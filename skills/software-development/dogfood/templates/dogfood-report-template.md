@@ -3,7 +3,7 @@
 **Target:** {target_url}
 **Date:** {date}
 **Scope:** {scope_description}
-**Tester:** Clover Cognition (automated exploratory QA)
+**Tester:** Clover (automated exploratory QA)
 
 ---
 

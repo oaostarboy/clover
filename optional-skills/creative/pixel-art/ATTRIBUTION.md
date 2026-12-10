@@ -51,4 +51,4 @@ and in the SKILL.md credits block. No code was relicensed.
 
 - License: MIT (inherits from clover-c1 repo)
 - Original author of the skill shell: dodo-reach
-- Expansion with palettes + video: Clover Cognition contributors
+- Expansion with palettes + video: Clover contributors

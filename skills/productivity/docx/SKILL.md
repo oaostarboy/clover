@@ -2,7 +2,7 @@
 name: docx
 description: Create, read, edit, template, and review Word .docx files.
 version: 1.1.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

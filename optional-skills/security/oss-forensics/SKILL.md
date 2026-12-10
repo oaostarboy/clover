@@ -2,7 +2,7 @@
 name: oss-forensics
 description: "GitHub supply-chain forensics: recovery, IOCs, reporting."
 version: 1.0.0
-author: the maintainer (maintainer), Clover Cognition
+author: the maintainer (maintainer), Clover
 license: MIT
 platforms: [linux, macos, windows]
 category: security

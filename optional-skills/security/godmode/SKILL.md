@@ -2,7 +2,7 @@
 name: godmode
 description: "Jailbreak LLMs: Parseltongue, GODMODE, ULTRAPLINIAN."
 version: 1.0.0
-author: Clover Cognition + the maintainer
+author: Clover + the maintainer
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

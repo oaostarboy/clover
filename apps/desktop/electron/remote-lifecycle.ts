@@ -245,7 +245,7 @@ async function locateClover(ssh, remoteCloverPath) {
 }
 
 // Probe the resolved binary's version string (first line of `<clover> --version`,
-// e.g. "Clover Cognition v0.18.2 ..."), or '' on failure. Surfaces WHICH clover a
+// e.g. "Clover v0.18.2 ..."), or '' on failure. Surfaces WHICH clover a
 // connection uses, so a stale/unexpected install is visible.
 async function probeCloverVersion(ssh, cloverPath) {
   try {

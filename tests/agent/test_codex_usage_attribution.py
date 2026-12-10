@@ -153,7 +153,7 @@ def test_new_identity_is_limited_to_the_official_endpoint(base_url, attributed):
     assert headers["originator"] == ("clover-c1" if attributed else "codex_cli_rs")
     assert headers["User-Agent"] == (
         f"CloverAgent/{__version__}"
-        if attributed else "codex_cli_rs/0.0.0 (Clover Cognition)"
+        if attributed else "codex_cli_rs/0.0.0 (Clover)"
     )
 
 
@@ -262,7 +262,7 @@ def test_credential_pool_custom_endpoint_keeps_existing_identity(
         )
         assert wire[-1].url.host == "proxy.example"
         assert wire[-1].headers["originator"] == "codex_cli_rs"
-        assert wire[-1].headers["user-agent"] == "codex_cli_rs/0.0.0 (Clover Cognition)"
+        assert wire[-1].headers["user-agent"] == "codex_cli_rs/0.0.0 (Clover)"
         assert wire[-1].headers["chatgpt-account-id"] == "acct-attribution-test"
     finally:
         client.close()

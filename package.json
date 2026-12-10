@@ -1,7 +1,7 @@
 {
   "name": "clover-c1",
   "version": "1.0.0",
-  "description": "Clover Cognition 1.0 (Clover C1) \u2014 an autonomous agent with advanced tool-calling and a flexible toolsets system.",
+  "description": "Clover 1.0 (Clover C1) \u2014 an autonomous agent with advanced tool-calling and a flexible toolsets system.",
   "private": true,
   "workspaces": [
     "apps/*",

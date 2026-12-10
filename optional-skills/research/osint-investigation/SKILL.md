@@ -3,7 +3,7 @@ name: osint-investigation
 description: Follow the money via public records and sanctions data.
 version: 0.1.0
 platforms: [linux, macos, windows]
-author: Clover Cognition (adapted from ShinMegamiBoson/OpenPlanter, MIT)
+author: Clover (adapted from ShinMegamiBoson/OpenPlanter, MIT)
 license: MIT
 metadata:
   clover:

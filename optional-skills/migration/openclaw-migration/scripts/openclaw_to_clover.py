@@ -2,7 +2,7 @@
 """OpenClaw -> Clover migration helper.
 
 This script migrates the parts of an OpenClaw user footprint that map cleanly
-into Clover Cognition, archives selected unmapped docs for manual review, and
+into Clover, archives selected unmapped docs for manual review, and
 reports exactly what was skipped and why.
 """
 
@@ -3108,7 +3108,7 @@ class Migrator:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Migrate OpenClaw user state into Clover Cognition.")
+    parser = argparse.ArgumentParser(description="Migrate OpenClaw user state into Clover.")
     parser.add_argument("--source", default=str(Path.home() / ".openclaw"), help="OpenClaw home directory")
     parser.add_argument("--target", default=os.environ.get("CLOVER_HOME") or str(Path.home() / ".clover"), help="Clover home directory")
     parser.add_argument(

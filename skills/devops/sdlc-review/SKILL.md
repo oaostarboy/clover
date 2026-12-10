@@ -2,7 +2,7 @@
 name: sdlc-review
 description: Review Kanban handoffs and route verified outcomes.
 version: 1.1.0
-author: Jakub Wolniewicz (@frizikk) + Clover Cognition
+author: Jakub Wolniewicz (@frizikk) + Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

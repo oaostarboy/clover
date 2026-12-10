@@ -2,7 +2,7 @@
 name: actual-setup
 description: Set up Actual Computer (actual.inc) inference in Clover.
 version: 2.0.0
-author: shl0ms + Clover Cognition
+author: shl0ms + Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

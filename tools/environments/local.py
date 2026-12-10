@@ -989,7 +989,7 @@ def _find_bash() -> str:
         return candidates[0]
 
     raise RuntimeError(
-        "Git Bash not found. Clover Cognition requires Git for Windows on Windows.\n"
+        "Git Bash not found. Clover requires Git for Windows on Windows.\n"
         "Install it from: https://git-scm.com/download/win\n"
         "Or set CLOVER_GIT_BASH_PATH to your bash.exe location."
     )

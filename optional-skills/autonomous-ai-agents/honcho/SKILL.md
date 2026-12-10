@@ -2,7 +2,7 @@
 name: honcho
 description: Configure and troubleshoot Honcho memory for Clover.
 version: 2.0.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

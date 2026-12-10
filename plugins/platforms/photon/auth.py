@@ -98,7 +98,7 @@ DEFAULT_DASHBOARD_HOST = "https://app.photon.codes"
 DEFAULT_SPECTRUM_HOST = "https://spectrum.photon.codes"
 
 # Default name of the project Clover provisions for the operator.
-DEFAULT_PROJECT_NAME = "Clover Cognition"
+DEFAULT_PROJECT_NAME = "Clover"
 
 # Polling defaults per RFC 8628.  Photon overrides via `interval` /
 # `expires_in` in the device-code response — those win.

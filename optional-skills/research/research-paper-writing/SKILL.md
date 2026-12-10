@@ -1364,7 +1364,7 @@ The main pipeline above targets empirical ML papers. Other paper types require d
 
 ---
 
-## Clover Cognition Integration
+## Clover Integration
 
 This skill is designed for the Clover agent. It uses Clover tools, delegation, scheduling, and memory for the full research lifecycle.
 

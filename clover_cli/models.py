@@ -4873,7 +4873,7 @@ def opencode_zen_free_headers() -> dict:
     return {
         "Authorization": "",
         "HTTP-Referer": "",
-        "X-Title": "Clover Cognition",
+        "X-Title": "Clover",
         "User-Agent": f"CloverAgent/{_v}",
     }
 

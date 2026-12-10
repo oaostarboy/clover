@@ -119,7 +119,7 @@ def _load_env() -> None:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="clover-acp",
-        description="Run Clover Cognition as an ACP stdio server.",
+        description="Run Clover as an ACP stdio server.",
     )
     parser.add_argument("--version", action="store_true", help="Print Clover version and exit")
     parser.add_argument(

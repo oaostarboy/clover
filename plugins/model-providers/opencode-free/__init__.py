@@ -21,7 +21,7 @@ from providers.base import ProviderProfile
 _KEYLESS_HEADERS = {
     "Authorization": "",
     "HTTP-Referer": "",
-    "X-Title": "Clover Cognition",
+    "X-Title": "Clover",
     "User-Agent": f"CloverAgent/{_CLOVER_VERSION}",
 }
 
