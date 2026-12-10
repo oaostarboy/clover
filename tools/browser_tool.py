@@ -140,6 +140,12 @@ def _build_browser_env() -> dict:
     for _key in _BROWSER_PASSTHROUGH_KEYS:
         if _key in os.environ:
             env[_key] = os.environ[_key]
+    if not env.get("AGENT_BROWSER_EXECUTABLE_PATH"):
+        # Windows: point agent-browser at the installed Chrome/Edge so no
+        # separate Chromium download is needed.
+        _win_browser = _windows_system_browser()
+        if _win_browser:
+            env["AGENT_BROWSER_EXECUTABLE_PATH"] = _win_browser
     return env
 
 try:
@@ -5878,6 +5884,35 @@ def _chromium_search_roots() -> List[str]:
     return roots
 
 
+def _windows_system_browser() -> Optional[str]:
+    """Path of an installed Chrome / Edge on Windows, or None.
+
+    On Windows these are never on PATH (``shutil.which("chrome")`` finds
+    nothing), so a normal PC with Chrome installed looked like it had no
+    browser and every browser_* tool was hidden.
+    """
+    if sys.platform != "win32":
+        return None
+    bases = [
+        os.environ.get("PROGRAMFILES"),
+        os.environ.get("PROGRAMFILES(X86)"),
+        os.environ.get("LOCALAPPDATA"),
+    ]
+    rels = (
+        ("Google", "Chrome", "Application", "chrome.exe"),
+        ("Microsoft", "Edge", "Application", "msedge.exe"),
+        ("Chromium", "Application", "chrome.exe"),
+    )
+    for base in bases:
+        if not base:
+            continue
+        for rel in rels:
+            cand = os.path.join(base, *rel)
+            if os.path.isfile(cand):
+                return cand
+    return None
+
+
 def _chromium_installed() -> bool:
     """Return True when a usable Chromium (or headless-shell) build is on disk.
 
@@ -5915,7 +5950,7 @@ def _chromium_installed() -> bool:
         or shutil.which("chromium-browser")
         or shutil.which("chrome")
     )
-    if system_chrome:
+    if system_chrome or _windows_system_browser():
         _cached_chromium_installed = True
         return True
 

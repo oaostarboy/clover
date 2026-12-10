@@ -2739,6 +2739,7 @@ def run_doctor(args):
                 check_info(step)
         else:
             check_warn("agent-browser not installed", "(requires npm/npx on PATH)")
+            check_info("Browser tools are off. Fix with one command: npm install -g agent-browser")
 
         # Chromium presence — the browser tools silently fail to register when
         # agent-browser is found but no Playwright-managed Chromium is on disk
@@ -2781,8 +2782,8 @@ def run_doctor(args):
                         )
                         if sys.platform == "win32":
                             check_info(
-                                f"Install with: cd {PROJECT_ROOT} && "
-                                "npx playwright install chromium"
+                                "No Chrome, Edge or Chromium was found. Install Google "
+                                "Chrome, or run this one command: npx agent-browser install"
                             )
                         else:
                             check_info(
@@ -2797,6 +2798,11 @@ def run_doctor(args):
             check_info(step)
     else:
         check_warn("Node.js not found", "(optional, needed for browser tools)")
+        check_info(
+            "Browser tools are off until Node.js is installed. Fix with one command: "
+            + ("winget install OpenJS.NodeJS.LTS" if sys.platform == "win32"
+               else "install Node.js from https://nodejs.org")
+        )
     
     # npm audit for all Node.js packages
     _npm_bin = _safe_which("npm")
