@@ -6188,11 +6188,13 @@ def run_conversation(
                                     requested_model=_model, provider=_provider,
                                 )
                         if _substitute is not None:
+                            from agent.model_substitute import substitute_notice
+
+                            _plain = substitute_notice(_model, _substitute.model, _provider)
                             _substitute_notice = _clo_status(
                                 agent, "model_substitute",
-                                f"⚠ '{_model}' doesn't exist on {_provider}, "
-                                f"so I used {_substitute.model} instead.",
-                                f"so I used *{_substitute.model}* instead.",
+                                f"⚠ {_plain}",
+                                _plain,
                                 joiner=", ", requested=_model, provider=_provider,
                             )
                             agent._flush_status_buffer()
@@ -6227,6 +6229,42 @@ def run_conversation(
                             "error": _pinned_msg,
                             "pinned_model_unavailable": True,
                         }
+
+                    # Unpinned model the account rejects (e.g. a stale
+                    # config default a ChatGPT plan doesn't include): swap to
+                    # a model from the provider's LIVE list and say so once,
+                    # instead of walking the fallback chain silently.
+                    if (
+                        classified.reason == FailoverReason.model_not_found
+                        and not getattr(agent, "model_pinned", False)
+                        and getattr(agent, "_model_substitution", None) is None
+                    ):
+                        from agent.model_substitute import (
+                            substitute_notice,
+                            substitute_unknown_models_enabled,
+                        )
+                        from clover_cli.config import load_config
+
+                        _live_sub = None
+                        if substitute_unknown_models_enabled(load_config()):
+                            _live_sub = agent._try_substitute_unknown_model(
+                                requested_model=_model, provider=_provider,
+                                live_same_provider_only=True,
+                            )
+                        if _live_sub is not None:
+                            _plain = substitute_notice(_model, _live_sub.model, _provider)
+                            agent._flush_status_buffer()
+                            agent._emit_status(_clo_status(
+                                agent, "model_substitute", f"⚠ {_plain}", _plain,
+                                joiner=", ", requested=_model, provider=_provider,
+                            ))
+                            active_system_prompt = _sync_failover_system_message(
+                                agent, api_messages, active_system_prompt)
+                            retry_count = 0
+                            compression_attempts = 0
+                            _retry.primary_recovery_attempted = False
+                            _retry.restart_with_rebuilt_messages = True
+                            break
 
                     # Try fallback before aborting — a different provider may
                     # not have the same issue (rate limit, auth, etc.). Only

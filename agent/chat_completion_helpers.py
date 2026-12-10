@@ -2985,7 +2985,9 @@ def try_activate_fallback(agent, reason: "FailoverReason | None" = None) -> bool
         return agent._try_activate_fallback(reason)  # try next in chain
 
 
-def try_substitute_unknown_model(agent, *, requested_model: str, provider: str):
+def try_substitute_unknown_model(
+    agent, *, requested_model: str, provider: str, live_same_provider_only: bool = False,
+):
     """Switch a pinned model that doesn't exist on its provider onto a
     substitute, in place.
 
@@ -3016,18 +3018,32 @@ def try_substitute_unknown_model(agent, *, requested_model: str, provider: str):
     # `requested_model` (proof (b) -- see agent/model_substitute.py's module
     # docstring). known_models is just a naming HINT for the closest
     # same-provider substitute; a static-only list is fine for that.
-    _known_models, _ = known_models_for_provider(
+    _known_models, _is_live = known_models_for_provider(
         provider,
         requested_provider=getattr(agent, "requested_provider", None),
         base_url=getattr(agent, "base_url", None),
         api_key=_agent_api_key if isinstance(_agent_api_key, str) else None,
     )
+    if live_same_provider_only:
+        # Unpinned model (the user never typed it for this run, e.g. a
+        # stale config default): only swap onto a model the provider's own
+        # LIVE list says this account can use. No configured-default or
+        # cross-provider guess.
+        if not _is_live:
+            return None
+        default_model, default_provider = "", ""
     substitute = resolve_model_substitute(
         requested_model, provider,
         known_models=_known_models,
         default_model=default_model,
         default_provider=default_provider,
     )
+    if substitute is None and live_same_provider_only:
+        # No close name match: take the provider's own top-ranked live model.
+        _live = [m for m in _known_models if m and m != requested_model]
+        if _live:
+            from agent.model_substitute import ModelSubstitute
+            substitute = ModelSubstitute(model=_live[0], provider=provider, source="same_provider")
     if substitute is None:
         return None
 

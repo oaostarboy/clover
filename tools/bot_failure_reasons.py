@@ -144,7 +144,7 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"no llm provider configured|missing config|no access token",
+            r"no llm provider configured|isn'?t signed in to an ai service|missing config|no access token",
             re.IGNORECASE,
         ),
         MISSING_CONFIG,

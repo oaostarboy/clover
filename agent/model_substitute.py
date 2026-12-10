@@ -309,3 +309,16 @@ def pinned_model_unavailable_message(model: str, provider: str, substitution: Op
         f"Model '{model}' isn't available on provider "
         f"'{provider}'. Nothing was run on another model."
     )
+
+
+def substitute_notice(requested_model: str, substitute_model: str, provider: str) -> str:
+    """Plain-words one-line notice shown once when a rejected model is swapped."""
+    if (provider or "").strip().lower() == "openai-codex":
+        return (
+            f"Your ChatGPT plan doesn't include {requested_model}, "
+            f"so I'm using {substitute_model}."
+        )
+    return (
+        f"{requested_model} isn't available on {provider or 'this provider'}, "
+        f"so I'm using {substitute_model}."
+    )

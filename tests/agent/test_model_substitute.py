@@ -520,3 +520,44 @@ class TestRequestedModelIsNeverItsOwnSubstitute:
             known_models=["gpt-6-astra-typo", "gpt-6-astra"],
         )
         assert result is not None and result.model == "gpt-6-astra"
+
+
+def test_substitute_notice_codex_is_plain_chatgpt_plan_wording():
+    from agent.model_substitute import substitute_notice
+
+    msg = substitute_notice("gpt-5.5", "gpt-5.6-luna", "openai-codex")
+    assert msg == "Your ChatGPT plan doesn't include gpt-5.5, so I'm using gpt-5.6-luna."
+
+
+def test_unpinned_rejected_model_swaps_only_onto_live_list():
+    from tests.run_agent.test_pinned_model_no_fallback import _make_agent
+
+    agent = _make_agent(model_pinned=False, provider="openai-codex")
+    agent.model = "gpt-5.5"
+    agent.provider = "openai-codex"
+    live = ["gpt-5.6-luna", "gpt-5.4"]
+    with (
+        patch("agent.model_substitute._fetch_live_models_for_builtin_provider", return_value=live),
+        patch("clover_cli.config.load_config", return_value={}),
+    ):
+        sub = agent._try_substitute_unknown_model(
+            requested_model="gpt-5.5", provider="openai-codex", live_same_provider_only=True,
+        )
+    assert sub is not None and sub.model in live and sub.provider == "openai-codex"
+    assert agent.model == sub.model
+
+
+def test_unpinned_swap_refuses_when_list_is_not_live():
+    from tests.run_agent.test_pinned_model_no_fallback import _make_agent
+
+    agent = _make_agent(model_pinned=False, provider="openai-codex")
+    agent.model = "gpt-5.5"
+    agent.provider = "openai-codex"
+    with (
+        patch("agent.model_substitute._fetch_live_models_for_builtin_provider", return_value=None),
+        patch("clover_cli.config.load_config", return_value={"model": {"default": "x", "provider": "y"}}),
+    ):
+        sub = agent._try_substitute_unknown_model(
+            requested_model="gpt-5.5", provider="openai-codex", live_same_provider_only=True,
+        )
+    assert sub is None and agent.model == "gpt-5.5"
