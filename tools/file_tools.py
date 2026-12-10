@@ -389,6 +389,11 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
         return _normalize_without_host_deref(resolved)
 
     # Host paths only — never rewrite Linux paths inside a container/WSL env.
+    try:
+        from clover_constants import resolve_default_profile_alias
+        filepath = resolve_default_profile_alias(filepath)
+    except Exception:
+        pass
     from tools.environments.local import _msys_to_windows_path
 
     expanded = _expand_tilde(_msys_to_windows_path(filepath))

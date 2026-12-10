@@ -180,6 +180,33 @@ def get_process_clover_home() -> Path:
 _default_clover_root_memo: "tuple[str, str, Path] | None" = None
 
 
+def resolve_default_profile_alias(path: str) -> str:
+    """Map ``<root>/profiles/default[/rest]`` to ``<root>[/rest]``.
+
+    The default profile lives in the root itself; there is no ``profiles/default``
+    folder in the normal layout, on any OS. A model (or a job prompt) that
+    guesses that path gets "Path not found" otherwise. A real
+    ``profiles/default`` directory wins; any other path is returned untouched.
+    """
+    if not path or "profiles" not in path:
+        return path
+    try:
+        root = get_default_clover_root()
+        norm = str(path).replace("\\", "/")
+        root_s = str(root).replace("\\", "/").rstrip("/")
+        alias = root_s + "/profiles/default"
+        cmp_norm, cmp_alias = (norm, alias)
+        if os.name == "nt":
+            cmp_norm, cmp_alias = norm.lower(), alias.lower()
+        if cmp_norm != cmp_alias and not cmp_norm.startswith(cmp_alias + "/"):
+            return path
+        if (root / "profiles" / "default").exists():
+            return path
+        return root_s + norm[len(alias):]
+    except Exception:
+        return path
+
+
 def get_default_clover_root() -> Path:
     """Return the root Clover directory for profile-level operations.
 

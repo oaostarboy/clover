@@ -1147,6 +1147,13 @@ class ShellFileOperations(FileOperations):
         """
         if not path:
             return path
+
+        # <root>/profiles/default is the root itself (no such folder exists).
+        try:
+            from clover_constants import resolve_default_profile_alias
+            path = resolve_default_profile_alias(path)
+        except Exception:
+            pass
         
         # Handle ~ and ~user
         if path.startswith('~'):
