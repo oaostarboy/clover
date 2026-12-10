@@ -1,5 +1,5 @@
 {"kind": "irc_in", "at": 1792808839.251161, "line": "NICK cloverbot"}
-{"kind": "irc_in", "at": 1792808839.2514, "line": "USER cloverbot 0 * :Clover Cognition"}
+{"kind": "irc_in", "at": 1792808839.2514, "line": "USER cloverbot 0 * :Clover"}
 {"kind": "irc_in", "at": 1792808839.2613912, "line": "JOIN #clover"}
 {"kind": "human_message_sent", "at": 1792808839.559925, "text": "MAC_NATIVE_ACCEPTANCE: use write_file exactly once to create /Users/runner/work/clover-c1/clover-c1/.macos-native-home/.clover/native-tool-effect.txt containing ONE_NATIVE_TOOL_EFFECT followed by a newline, then reply only MAC_NATIVE_TURN_COMPLETE."}
 {"kind": "unsupported_model_path", "at": 1792808846.293001, "path": "/api/show"}
@@ -16,7 +16,7 @@
 {"kind": "irc_in", "at": 1792808848.646527, "line": "PRIVMSG ant :\ud83c\udf40(\uff89\u25d5\u30ee\u25d5)\uff89 hello! I'm Clo, your clover. what shall we grow today?"}
 {"kind": "irc_in", "at": 1792808848.9473002, "line": "PRIVMSG ant :MAC_NATIVE_TURN_COMPLETE"}
 {"kind": "irc_in", "at": 1792808851.9367292, "line": "PRIVMSG ant :`"}
-{"kind": "irc_in", "at": 1792808852.237889, "line": "PRIVMSG ant :\u2618 Updating Clover Cognition..."}
+{"kind": "irc_in", "at": 1792808852.237889, "line": "PRIVMSG ant :\u2618 Updating Clover..."}
 {"kind": "irc_in", "at": 1792808852.5392451, "line": "PRIVMSG ant :\u2192 Fleet: 1 running service(s) across profiles: default"}
 {"kind": "irc_in", "at": 1792808852.843897, "line": "PRIVMSG ant :\u26a0 Updating from fork:"}
 {"kind": "irc_in", "at": 1792808853.145678, "line": "PRIVMSG ant :  /Users/runner/work/clover-c1/clover-c1/.macos-native-origin.git"}
@@ -111,13 +111,13 @@
 {"kind": "irc_in", "at": 1792808894.025986, "line": "PRIVMSG ant :    transforming..."}
 {"kind": "irc_in", "at": 1792808894.327113, "line": "PRIVMSG ant :`"}
 {"kind": "irc_in", "at": 1792808899.139338, "line": "PRIVMSG #clover :\u2618\ufe0f(\uff40\u30fb\u03c9\u30fb\u00b4)\u309e quick nap, back in a sec. Your task got paused. Message me after and I'll pick up where we left off."}
-{"kind": "irc_in", "at": 1792808899.501547, "line": "QUIT :Clover Cognition shutting down"}
+{"kind": "irc_in", "at": 1792808899.501547, "line": "QUIT :Clover shutting down"}
 {"kind": "irc_in", "at": 1792808902.6121862, "line": "NICK cloverbot"}
-{"kind": "irc_in", "at": 1792808902.612361, "line": "USER cloverbot 0 * :Clover Cognition"}
+{"kind": "irc_in", "at": 1792808902.612361, "line": "USER cloverbot 0 * :Clover"}
 {"kind": "irc_in", "at": 1792808902.612792, "line": "JOIN #clover"}
 {"kind": "irc_in", "at": 1792808903.6602938, "line": "PRIVMSG #clover :\ud83c\udf40(\u2267\u25e1\u2266) back and ready"}
 {"kind": "irc_in", "at": 1792808932.6995132, "line": "PRIVMSG ant :`"}
-{"kind": "irc_in", "at": 1792808933.0023239, "line": "PRIVMSG ant :\u2618 Updating Clover Cognition..."}
+{"kind": "irc_in", "at": 1792808933.0023239, "line": "PRIVMSG ant :\u2618 Updating Clover..."}
 {"kind": "irc_in", "at": 1792808933.308962, "line": "PRIVMSG ant :\u2192 Fleet: 1 running service(s) across profiles: default"}
 {"kind": "irc_in", "at": 1792808933.6161852, "line": "PRIVMSG ant :\u26a0 Updating from fork:"}
 {"kind": "irc_in", "at": 1792808933.9177191, "line": "PRIVMSG ant :  /Users/runner/work/clover-c1/clover-c1/.macos-native-origin.git"}
@@ -304,4 +304,4 @@
 {"kind": "irc_in", "at": 1792808988.6864152, "line": "PRIVMSG ant :\u2022 Updates keep restart work pending if ownership or a quiet restart cannot be verified; one reply may repeat."}
 {"kind": "irc_in", "at": 1792808988.990758, "line": "PRIVMSG ant :\u2026and 10 more"}
 {"kind": "irc_in", "at": 1792809077.748013, "line": "PRIVMSG #clover :\u2618\ufe0f(\u1d54\u1d25\u1d54)\u30ce heading out. Your task got stopped."}
-{"kind": "irc_in", "at": 1792809078.061676, "line": "QUIT :Clover Cognition shutting down"}
+{"kind": "irc_in", "at": 1792809078.061676, "line": "QUIT :Clover shutting down"}

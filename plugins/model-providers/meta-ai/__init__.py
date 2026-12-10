@@ -1,4 +1,4 @@
-"""Meta Model API (Muse Spark) provider plugin for Clover Cognition.
+"""Meta Model API (Muse Spark) provider plugin for Clover.
 
 Provider profile for Meta Superintelligence Labs' Muse Spark family, served
 via the OpenAI-compatible Meta Model API at ``https://api.meta.ai/v1``.

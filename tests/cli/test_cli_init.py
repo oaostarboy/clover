@@ -326,7 +326,7 @@ class TestHistoryDisplay:
             },
             {
                 "id": "20260401_201329_d85961",
-                "title": "Checking Running Clover Cognition",
+                "title": "Checking Running Clover",
                 "preview": "check running gateways for clover agent",
                 "last_active": 0,
             },
@@ -336,7 +336,7 @@ class TestHistoryDisplay:
         output = capsys.readouterr().out
 
         assert "Recent sessions" in output
-        assert "Checking Running Clover Cognition" in output
+        assert "Checking Running Clover" in output
         assert "Use /resume" in output
         assert "session title" in output
 
@@ -356,7 +356,7 @@ class TestHistoryDisplay:
         cli._session_db.list_sessions_rich.return_value = [
             {
                 "id": "20260401_201329_d85961",
-                "title": "Checking Running Clover Cognition",
+                "title": "Checking Running Clover",
                 "preview": "check running gateways for clover agent",
                 "last_active": 0,
             },
@@ -369,7 +369,7 @@ class TestHistoryDisplay:
 
         assert "Unknown command" not in output
         assert "Recent sessions" in output
-        assert "Checking Running Clover Cognition" in output
+        assert "Checking Running Clover" in output
         assert "20260401_201329_d85961" in output
 
 
@@ -382,10 +382,10 @@ class TestHistoryDisplay:
         """
         cli = _make_cli()
         with patch.object(cli, "_handle_resume_command") as mock_resume:
-            cli.process_command("/sessions Checking Running Clover Cognition")
+            cli.process_command("/sessions Checking Running Clover")
 
         mock_resume.assert_called_once_with(
-            "/resume Checking Running Clover Cognition"
+            "/resume Checking Running Clover"
         )
 
 

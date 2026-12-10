@@ -13,7 +13,7 @@ body:
         - If you're in a chat session, you can use `/debug` instead — it does the same thing
         - Try `clover update` to get the latest version
         - Check the [README troubleshooting section]()
-        - For general questions, consider the [Clover Cognition Discord]() for faster help
+        - For general questions, consider the [Clover Discord]() for faster help
 
   - type: textarea
     id: description

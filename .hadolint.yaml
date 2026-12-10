@@ -1,4 +1,4 @@
-# hadolint configuration for the Clover Cognition Dockerfile.
+# hadolint configuration for the Clover Dockerfile.
 # See https://github.com/hadolint/hadolint#configure for rules.
 #
 # We want hadolint to surface NEW Dockerfile lint regressions, but we

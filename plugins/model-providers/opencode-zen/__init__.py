@@ -19,10 +19,10 @@ from providers.base import ProviderProfile
 # to OpenRouter, Vercel AI Gateway, and Fireworks. Going through
 # profile.default_headers means they survive model switches and credential
 # rotation. Without them OpenCode only sees the OpenAI SDK's generic
-# "OpenAI/Python x.y.z" User-Agent and can't tell the traffic is Clover Cognition.
+# "OpenAI/Python x.y.z" User-Agent and can't tell the traffic is Clover.
 _ATTRIBUTION_HEADERS = {
     "HTTP-Referer": "",
-    "X-Title": "Clover Cognition",
+    "X-Title": "Clover",
     "User-Agent": f"CloverAgent/{_CLOVER_VERSION}",
 }
 

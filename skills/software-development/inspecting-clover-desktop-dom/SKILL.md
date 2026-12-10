@@ -2,7 +2,7 @@
 name: inspecting-clover-desktop-dom
 description: "Read the live Clover desktop DOM/CSS over CDP."
 version: 1.0.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

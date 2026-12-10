@@ -3,12 +3,12 @@ label: Buzz
 kind: platform
 version: 1.0.0
 description: >
-  Buzz gateway adapter for Clover Cognition.
+  Buzz gateway adapter for Clover.
   Connects to a Buzz community relay (Block's open-source human+agent
   collaboration platform built on Nostr) and relays messages between
   channels/DMs and the Clover agent.  Pure stdlib — shells out to the
   buzz CLI binary (JSON in/out); no Python packages required.
-author: Clover Cognition
+author: Clover
 # ``requires_env`` entries are surfaced in ``clover config`` UI via the
 # platform-plugin env var injector in ``clover_cli/config.py``.
 requires_env:

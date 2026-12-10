@@ -1,5 +1,5 @@
 {"kind": "irc_in", "at": 1792808857.589314, "line": "NICK cloverbot"}
-{"kind": "irc_in", "at": 1792808857.5896928, "line": "USER cloverbot 0 * :Clover Cognition"}
+{"kind": "irc_in", "at": 1792808857.5896928, "line": "USER cloverbot 0 * :Clover"}
 {"kind": "irc_in", "at": 1792808857.5901928, "line": "JOIN #clover"}
 {"kind": "human_message_sent", "at": 1792808858.990193, "text": "MAC_NATIVE_ACCEPTANCE: use write_file exactly once to create /Users/runner/work/clover-c1/clover-c1/.macos-native-home/.clover/native-tool-effect.txt containing ONE_NATIVE_TOOL_EFFECT followed by a newline, then reply only MAC_NATIVE_TURN_COMPLETE."}
 {"kind": "unsupported_model_path", "at": 1792808866.653118, "path": "/api/show"}
@@ -14,7 +14,7 @@
 {"kind": "irc_in", "at": 1792808873.087008, "line": "PRIVMSG ant :`"}
 {"kind": "irc_in", "at": 1792808873.388494, "line": "PRIVMSG ant :\u2139 The running gateway predates restart-safe reply delivery. The update continues: the gateway is restarted when it is idle (waiting up to a couple of minutes; if it stays busy the restart remains pending). An ordinary reply may be delivered once more during the first transition."}
 {"kind": "irc_in", "at": 1792808873.690787, "line": "PRIVMSG ant :  legacy: default (PID 2542): identified legacy runtime"}
-{"kind": "irc_in", "at": 1792808873.991481, "line": "PRIVMSG ant :\u2618 Updating Clover Cognition..."}
+{"kind": "irc_in", "at": 1792808873.991481, "line": "PRIVMSG ant :\u2618 Updating Clover..."}
 {"kind": "irc_in", "at": 1792808874.292157, "line": "PRIVMSG ant :\u2192 Fleet: 1 running service(s) across profiles: default"}
 {"kind": "irc_in", "at": 1792808874.5936909, "line": "PRIVMSG ant :\u26a0 Updating from fork:"}
 {"kind": "irc_in", "at": 1792808874.896777, "line": "PRIVMSG ant :  /Users/runner/work/clover-c1/clover-c1/.macos-native-origin.git"}

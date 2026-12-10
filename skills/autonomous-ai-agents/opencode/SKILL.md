@@ -2,7 +2,7 @@
 name: opencode
 description: "Delegate coding to OpenCode CLI (features, PR review)."
 version: 1.2.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

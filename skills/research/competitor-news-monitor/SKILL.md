@@ -2,7 +2,7 @@
 name: competitor-news-monitor
 description: "Watch named companies for material news; cited digests."
 version: 0.1.0
-author: Ben Barclay (benbarclay), Clover Cognition
+author: Ben Barclay (benbarclay), Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

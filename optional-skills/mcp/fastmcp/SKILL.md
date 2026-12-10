@@ -2,7 +2,7 @@
 name: fastmcp
 description: Build, test, and deploy Python MCP servers.
 version: 1.0.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

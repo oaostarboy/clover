@@ -1477,7 +1477,7 @@ _PROVIDERS_WITHOUT_VISION: frozenset = frozenset({
 # reads; the previous `X-OpenRouter-Title` label was not recognized there.
 _OR_HEADERS_BASE = {
     "HTTP-Referer": "",
-    "X-Title": "Clover Cognition",
+    "X-Title": "Clover",
     "X-OpenRouter-Categories": "productivity,cli-agent",
 }
 
@@ -1598,7 +1598,7 @@ from clover_cli import __version__ as _CLOVER_VERSION
 
 _AI_GATEWAY_HEADERS = {
     "HTTP-Referer": "",
-    "X-Title": "Clover Cognition",
+    "X-Title": "Clover",
     "User-Agent": f"CloverAgent/{_CLOVER_VERSION}",
 }
 
@@ -1650,7 +1650,7 @@ def _codex_cloudflare_headers(
     crash at client construction.
     """
     headers = {
-        "User-Agent": "codex_cli_rs/0.0.0 (Clover Cognition)",
+        "User-Agent": "codex_cli_rs/0.0.0 (Clover)",
         "originator": "codex_cli_rs",
     }
     if _is_official_codex_base_url(base_url):

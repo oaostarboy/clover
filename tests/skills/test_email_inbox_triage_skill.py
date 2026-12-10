@@ -46,7 +46,7 @@ def test_description_hardline():
 
 def test_author_credits_human_first():
     fm, _ = _frontmatter_and_body()
-    assert not fm["author"].startswith("Clover Cognition"), "human contributor must be credited first"
+    assert not fm["author"].startswith("Clover"), "human contributor must be credited first"
     assert "benbarclay" in fm["author"]
 
 

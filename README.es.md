@@ -4,7 +4,7 @@
 
 # Clover 🍀
 <p align="center">
-  <a href="https://github.com/oaostarboy/clover">Clover Cognition</a> | <a href="https://github.com/oaostarboy/clover">Clover Desktop</a>
+  <a href="https://github.com/oaostarboy/clover">Clover</a> | <a href="https://github.com/oaostarboy/clover">Clover Desktop</a>
 </p>
 <p align="center">
   <a href="docs/"><img src="https://img.shields.io/badge/Docs-clover--agent.-00D97E?style=for-the-badge" alt="Documentación"></a>
@@ -15,7 +15,7 @@
   <a href="README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
 </p>
 
-**El agente de IA con mejora continua creado por [Clover Cognition](https://github.com/oaostarboy/clover).** Es el único agente con un bucle de aprendizaje integrado: crea habilidades a partir de la experiencia, las mejora durante el uso, se impulsa a sí mismo a persistir el conocimiento, busca en sus propias conversaciones pasadas y construye un modelo cada vez más profundo de quién eres a lo largo de las sesiones. Ejecútalo en un VPS de $5, un clúster de GPUs o infraestructura sin servidor que cuesta casi nada cuando está inactivo. No está atado a tu laptop — habla con él desde Telegram mientras trabaja en una VM en la nube.
+**El agente de IA con mejora continua creado por [Clover](https://github.com/oaostarboy/clover).** Es el único agente con un bucle de aprendizaje integrado: crea habilidades a partir de la experiencia, las mejora durante el uso, se impulsa a sí mismo a persistir el conocimiento, busca en sus propias conversaciones pasadas y construye un modelo cada vez más profundo de quién eres a lo largo de las sesiones. Ejecútalo en un VPS de $5, un clúster de GPUs o infraestructura sin servidor que cuesta casi nada cuando está inactivo. No está atado a tu laptop — habla con él desde Telegram mientras trabaja en una VM en la nube.
 
 Usa cualquier modelo que quieras — [OpenRouter](https://openrouter.ai) (más de 200 modelos), [NovitaAI](https://novita.ai), [NVIDIA NIM](https://build.nvidia.com) (Nemotron), [Xiaomi MiMo](https://platform.xiaomimimo.com), [z.ai/GLM](https://z.ai), [Kimi/Moonshot](https://platform.moonshot.ai), [MiniMax](https://www.minimax.io), [Hugging Face](https://huggingface.co), OpenAI, o tu propio endpoint. Cambia con `clover model` — sin cambios de código, sin dependencias.
 
@@ -188,4 +188,4 @@ scripts/run_tests.sh
 
 MIT — ver [LICENSE](LICENSE).
 
-Creado por [Clover Cognition](https://github.com/oaostarboy/clover).
+Creado por [Clover](https://github.com/oaostarboy/clover).

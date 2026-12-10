@@ -189,7 +189,7 @@
       # from it, and never the reverse.
       options.programs.clover-c1 = {
         enable = lib.mkEnableOption ''
-          the Clover Cognition command line application.
+          the Clover command line application.
 
           This adds `clover` to home.packages, and exports CLOVER_HOME with
           home.sessionVariables. An interactive shell then uses the same
@@ -395,7 +395,7 @@
             # ── Linux: systemd user services ───────────────────────────────
             (lib.mkIf (isLinux && cfg.gateway.enable) {
               systemd.user.services.clover-c1 = mkUnit {
-                description = "Clover Cognition Gateway";
+                description = "Clover Gateway";
                 argv = common.gatewayArgv cfg;
               };
             })

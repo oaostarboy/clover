@@ -311,7 +311,7 @@ def relay_display_name() -> Optional[str]:
         except Exception:  # noqa: BLE001 - branding absence must never crash boot
             value = ""
         # The stock brand name is IDENTICAL on every default install, so in a
-        # multi-agent scope it would prefix every reply "**Clover Cognition:**" —
+        # multi-agent scope it would prefix every reply "**Clover:**" —
         # shadowing the connector's linked-owner fallback, which actually
         # disambiguates. Only a deliberately customized name is forwarded.
         if value in ("Clover", "Clover Cognition"):

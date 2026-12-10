@@ -429,7 +429,7 @@ class HomeAssistantAdapter(BasePlatformAdapter):
             "Content-Type": "application/json",
         }
         payload = {
-            "title": "Clover Cognition",
+            "title": "Clover",
             "message": content[:self.MAX_MESSAGE_LENGTH],
         }
 

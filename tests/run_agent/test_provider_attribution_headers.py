@@ -25,7 +25,7 @@ def test_openrouter_base_url_applies_or_headers(mock_openai):
 
     headers = agent._client_kwargs["default_headers"]
     assert headers["HTTP-Referer"] == ""
-    assert headers["X-Title"] == "Clover Cognition"
+    assert headers["X-Title"] == "Clover"
 
 
 @patch("run_agent.OpenAI")
@@ -44,7 +44,7 @@ def test_ai_gateway_base_url_applies_attribution_headers(mock_openai):
 
     headers = agent._client_kwargs["default_headers"]
     assert headers["HTTP-Referer"] == ""
-    assert headers["X-Title"] == "Clover Cognition"
+    assert headers["X-Title"] == "Clover"
     assert headers["User-Agent"].startswith("CloverAgent/")
 
 
@@ -107,7 +107,7 @@ def test_fireworks_applies_attribution_via_profile_fallback(mock_openai):
 
     headers = agent._client_kwargs["default_headers"]
     assert headers["HTTP-Referer"] == ""
-    assert headers["X-Title"] == "Clover Cognition"
+    assert headers["X-Title"] == "Clover"
     assert headers["User-Agent"].startswith("CloverAgent/")
 
 
@@ -115,7 +115,7 @@ def test_fireworks_applies_attribution_via_profile_fallback(mock_openai):
 def test_opencode_go_applies_attribution_via_profile_fallback(mock_openai):
     """OpenCode (Zen/Go) attributes traffic by header like OpenRouter does.
     Without profile.default_headers the relay only sees the OpenAI SDK's
-    generic User-Agent and Clover Cognition traffic shows up unattributed."""
+    generic User-Agent and Clover traffic shows up unattributed."""
     mock_openai.return_value = MagicMock()
     agent = AIAgent(
         api_key="test-key",
@@ -131,7 +131,7 @@ def test_opencode_go_applies_attribution_via_profile_fallback(mock_openai):
 
     headers = agent._client_kwargs["default_headers"]
     assert headers["HTTP-Referer"] == ""
-    assert headers["X-Title"] == "Clover Cognition"
+    assert headers["X-Title"] == "Clover"
     assert headers["User-Agent"].startswith("CloverAgent/")
 
 
@@ -152,7 +152,7 @@ def test_opencode_zen_applies_attribution_via_profile_fallback(mock_openai):
 
     headers = agent._client_kwargs["default_headers"]
     assert headers["HTTP-Referer"] == ""
-    assert headers["X-Title"] == "Clover Cognition"
+    assert headers["X-Title"] == "Clover"
     assert headers["User-Agent"].startswith("CloverAgent/")
 
 

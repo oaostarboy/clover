@@ -1,5 +1,5 @@
 {"kind": "irc_in", "at": 1792809603.275048, "line": "NICK cloverbot"}
-{"kind": "irc_in", "at": 1792809603.275295, "line": "USER cloverbot 0 * :Clover Cognition"}
+{"kind": "irc_in", "at": 1792809603.275295, "line": "USER cloverbot 0 * :Clover"}
 {"kind": "irc_in", "at": 1792809603.275869, "line": "JOIN #clover"}
 {"kind": "human_message_sent", "at": 1792809605.351895, "text": "MAC_NATIVE_ACCEPTANCE: use write_file exactly once to create /Users/runner/work/clover-c1/clover-c1/.macos-native-home/.clover/native-tool-effect.txt containing ONE_NATIVE_TOOL_EFFECT followed by a newline, then reply only MAC_NATIVE_TURN_COMPLETE."}
 {"kind": "unsupported_model_path", "at": 1792809611.050187, "path": "/api/show"}
@@ -18,7 +18,7 @@
 {"kind": "irc_in", "at": 1792809617.184648, "line": "PRIVMSG ant :`"}
 {"kind": "irc_in", "at": 1792809617.48564, "line": "PRIVMSG ant :\u2139 The running gateway predates restart-safe reply delivery. The update continues: the gateway is restarted when it is idle (waiting up to a couple of minutes; if it stays busy the restart remains pending). An ordinary reply may be delivered once more during the first transition."}
 {"kind": "irc_in", "at": 1792809617.786874, "line": "PRIVMSG ant :  legacy: default (PID 1582): identified legacy runtime"}
-{"kind": "irc_in", "at": 1792809618.089515, "line": "PRIVMSG ant :\u2618 Updating Clover Cognition..."}
+{"kind": "irc_in", "at": 1792809618.089515, "line": "PRIVMSG ant :\u2618 Updating Clover..."}
 {"kind": "irc_in", "at": 1792809618.3907049, "line": "PRIVMSG ant :\u2192 Fleet: 1 running service(s) across profiles: default"}
 {"kind": "irc_in", "at": 1792809618.691901, "line": "PRIVMSG ant :\u26a0 Updating from fork:"}
 {"kind": "irc_in", "at": 1792809619.0001621, "line": "PRIVMSG ant :  /Users/runner/work/clover-c1/clover-c1/.macos-native-origin.git"}
@@ -61,9 +61,9 @@
 {"kind": "irc_in", "at": 1792809660.205342, "line": "PRIVMSG ant :    ../clover_cli/web_dist/assets/Mondwest-Regular-CWscgue7.woff2          23.82 kB"}
 {"kind": "irc_in", "at": 1792809660.3983731, "line": "PRIVMSG #clover :\u2618\ufe0f(\uff40\u30fb\u03c9\u30fb\u00b4)\u309e brb, freshening up. Your task got paused. Message me after and I'll pick up where we left off."}
 {"kind": "irc_in", "at": 1792809660.506471, "line": "PRIVMSG ant :    ../clover_cli/web_dist/assets/RulesExpanded-Regular-l8uVympt.woff2     33.82 kB"}
-{"kind": "irc_in", "at": 1792809660.715744, "line": "QUIT :Clover Cognition shutting down"}
+{"kind": "irc_in", "at": 1792809660.715744, "line": "QUIT :Clover shutting down"}
 {"kind": "irc_in", "at": 1792809664.346992, "line": "NICK cloverbot"}
-{"kind": "irc_in", "at": 1792809664.3471339, "line": "USER cloverbot 0 * :Clover Cognition"}
+{"kind": "irc_in", "at": 1792809664.3471339, "line": "USER cloverbot 0 * :Clover"}
 {"kind": "irc_in", "at": 1792809664.3477151, "line": "JOIN #clover"}
 {"kind": "irc_in", "at": 1792809664.390553, "line": "PRIVMSG ant :\u2705 Clover update finished."}
 {"kind": "irc_in", "at": 1792809664.691711, "line": "PRIVMSG ant :Now on Clover C1.5.9 (v1.5.9), updated from v1.5.6."}
@@ -120,4 +120,4 @@
 {"kind": "irc_in", "at": 1792809680.115672, "line": "PRIVMSG ant :`"}
 {"kind": "irc_in", "at": 1792809681.472874, "line": "PRIVMSG #clover :\ud83c\udf40(\uff89\u25d5\u30ee\u25d5)\uff89*:\uff65\uff9f\u2727 I'm back!"}
 {"kind": "irc_in", "at": 1792809755.697056, "line": "PRIVMSG #clover :\u2618\ufe0f(\u30fb\u03c9\u30fb)\u30ce signing off. Your task got stopped."}
-{"kind": "irc_in", "at": 1792809756.015029, "line": "QUIT :Clover Cognition shutting down"}
+{"kind": "irc_in", "at": 1792809756.015029, "line": "QUIT :Clover shutting down"}

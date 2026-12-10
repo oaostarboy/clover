@@ -35,7 +35,7 @@ vercel = VercelAIGatewayProfile(
     base_url="https://ai-gateway.vercel.sh/v1",
     default_headers={
         "HTTP-Referer": "",
-        "X-Title": "Clover Cognition",
+        "X-Title": "Clover",
     },
     default_aux_model="google/gemini-3-flash",
 )

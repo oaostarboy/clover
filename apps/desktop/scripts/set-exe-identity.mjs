@@ -64,8 +64,8 @@ async function stampExeIdentity(exe, desktopRoot = resolve(import.meta.dirname, 
     'version-string': {
       ProductName: 'Clover',
       FileDescription: 'Clover',
-      CompanyName: 'Clover Cognition',
-      LegalCopyright: 'Copyright (c) 2026 Clover Cognition'
+      CompanyName: 'Clover',
+      LegalCopyright: 'Copyright (c) 2026 Clover'
     }
   })
 

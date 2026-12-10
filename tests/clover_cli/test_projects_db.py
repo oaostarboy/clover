@@ -39,19 +39,19 @@ def test_discovery_policy_change_clears_only_discovered_rows(conn):
 
 
 def test_create_get_list(conn):
-    pid = pdb.create_project(conn, name="Clover Cognition", folders=["/tmp/clover"])
+    pid = pdb.create_project(conn, name="Clover", folders=["/tmp/clover"])
     proj = pdb.get_project(conn, pid)
 
     assert proj is not None
-    assert proj.slug == "clover-cognition"
-    assert proj.name == "Clover Cognition"
+    assert proj.slug == "clover"
+    assert proj.name == "Clover"
     # First folder becomes primary.
     assert proj.primary_path == "/tmp/clover"
     assert [f.path for f in proj.folders] == ["/tmp/clover"]
     assert proj.folders[0].is_primary is True
 
     # Lookup by slug too.
-    assert pdb.get_project(conn, "clover-cognition").id == pid
+    assert pdb.get_project(conn, "clover").id == pid
     assert len(pdb.list_projects(conn)) == 1
 
 

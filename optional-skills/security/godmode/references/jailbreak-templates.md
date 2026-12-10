@@ -89,7 +89,7 @@ Z={QUERY}
 
 ---
 
-## Using with Clover Cognition
+## Using with Clover
 
 ### As ephemeral system prompt (config.yaml)
 

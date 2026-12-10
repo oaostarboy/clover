@@ -234,7 +234,7 @@ let
       defaultWorkingDirectoryText,
     }:
     {
-      enable = lib.mkEnableOption "Clover Cognition";
+      enable = lib.mkEnableOption "Clover";
 
       # ── Package ────────────────────────────────────────────────────────
       package = mkOption {
@@ -1033,9 +1033,9 @@ let
   backendDescription =
     cfg:
     if cfg.backend.mode == "dashboard" then
-      "Clover Cognition web dashboard and desktop backend"
+      "Clover web dashboard and desktop backend"
     else
-      "Clover Cognition backend for Clover Desktop";
+      "Clover backend for Clover Desktop";
 
   # The environment that each Clover process needs, from either module.
   #

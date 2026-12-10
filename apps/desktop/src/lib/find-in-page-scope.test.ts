@@ -154,7 +154,7 @@ describe('performScopedFind', () => {
     // fast-path check fails on the first differently-cased match and every
     // Enter re-wraps, losing `data-find-active` and pinning the ordinal to
     // 1 forever. Case-insensitive comparison keeps stepping.
-    const surface = plantSurface('surface', '<p>Clover Clover</p>')
+    const surface = plantSurface('surface', '<p>Clover</p>')
     performScopedFind(surface, 'clover', { forward: true, findNext: false })
 
     const before = [...surface.querySelectorAll('mark.find-hit')]

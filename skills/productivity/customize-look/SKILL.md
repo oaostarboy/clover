@@ -2,7 +2,7 @@
 name: customize-look
 description: Redesign how the agent talks and looks as a custom skin.
 version: 1.0.0
-author: Clover Cognition
+author: Clover
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

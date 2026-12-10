@@ -56,7 +56,7 @@
           # environment instead of creating an empty project .venv.
           export VIRTUAL_ENV="$(dirname "$(dirname "$(readlink -f "$(command -v python)")")")"
 
-          echo "Clover Cognition dev shell in $CLOVER_PYTHON_SRC_ROOT"
+          echo "Clover dev shell in $CLOVER_PYTHON_SRC_ROOT"
           echo "Ready. Run 'clover' or 'sandbox clover' to start."
         '';
       };

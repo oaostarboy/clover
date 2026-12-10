@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-evm_client.py — EVM blockchain CLI tool for the Clover Cognition project.
+evm_client.py — EVM blockchain CLI tool for the Clover project.
 Zero external dependencies. Uses stdlib only: urllib, json, argparse, time, os, sys, typing.
 """
 

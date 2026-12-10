@@ -1,5 +1,5 @@
 """
-Lazy dependency installer for opt-in Clover Cognition backends.
+Lazy dependency installer for opt-in Clover backends.
 
 Many Clover features (Mistral TTS, ElevenLabs TTS, Honcho memory, Bedrock,
 Slack, Matrix, etc.) require Python packages that not every user needs. The

@@ -1,6 +1,6 @@
 # disk-cleanup
 
-Auto-tracks and cleans up ephemeral files created during Clover Cognition
+Auto-tracks and cleans up ephemeral files created during Clover
 sessions — test scripts, temp outputs, cron logs, stale chrome profiles.
 Scoped strictly to `$CLOVER_HOME` and `/tmp/clover-*`.
 

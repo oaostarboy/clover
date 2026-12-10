@@ -3,8 +3,8 @@
   "productName": "Clover",
   "private": true,
   "version": "2.0.4",
-  "description": "Native desktop shell for Clover Cognition.",
-  "author": "Clover Cognition",
+  "description": "Native desktop shell for Clover.",
+  "author": "Clover",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/oaostarboy/clover-c1.git",
@@ -294,8 +294,8 @@
     },
     "linux": {
       "category": "Development",
-      "maintainer": "Clover Cognition <support@>",
-      "synopsis": "Native desktop shell for Clover Cognition.",
+      "maintainer": "Clover <support@>",
+      "synopsis": "Native desktop shell for Clover.",
       "target": [
         "AppImage",
         "deb",

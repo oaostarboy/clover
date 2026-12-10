@@ -2,7 +2,7 @@
 name: polymarket
 description: "Query Polymarket: markets, prices, orderbooks, history."
 version: 1.0.0
-author: Clover Cognition + the maintainer
+author: Clover + the maintainer
 license: MIT
 tags: [polymarket, prediction-markets, market-data, trading]
 platforms: [linux, macos, windows]

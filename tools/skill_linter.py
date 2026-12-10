@@ -214,13 +214,13 @@ def _check_metadata_block(frontmatter: Dict[str, Any]) -> List[LintFinding]:
             )
     author = str(frontmatter.get("author", ""))
     if author and author.strip().lower() in ("clover", "agent", "clover agent") and (
-        author != "Clover Cognition"
+        author != "Clover"
     ):
         findings.append(
             LintFinding(
                 WARNING,
                 "author-caps",
-                f"author '{author}' should be 'Clover Cognition' (proper caps) "
+                f"author '{author}' should be 'Clover' (proper caps) "
                 f"or a real contributor name.",
             )
         )

@@ -7,7 +7,7 @@ import type { AutoPlayPattern } from './image-distortion';
  *
  * Two variants, matching actual use cases:
  * - `'vibe'` (default): full-bleed distorted image with just registration
- *   marks and a tiny "Clover Cognition" mark in the corner — mirrors the
+ *   marks and a tiny "Clover" mark in the corner — mirrors the
  *   overlay on the Clover agent website.
  * - `'dispatch'`: broadcast-card layout with sidebar copy, numbered tags,
  *   and chrome — for when the poster needs to carry information.
@@ -42,7 +42,7 @@ export interface PosterProps {
     /** (`dispatch` only) Small legal / signature line at the bottom-right. */
     seal?: React.ReactNode;
     /**
-     * Signature mark. In `vibe` this is the small "Clover Cognition" overlay in the
+     * Signature mark. In `vibe` this is the small "Clover" overlay in the
      * bottom-right. In `dispatch` this is the URL / CTA in the footer.
      */
     signature?: React.ReactNode;

@@ -42,7 +42,7 @@ colors:
 
 # Optional flavor — safe to delete.
 branding:
-  agent_name: Clover Cognition
+  agent_name: Clover
   prompt_symbol: "❯"
   help_header: "(^_^)? Commands"
 

@@ -35,9 +35,9 @@
     "active": true,
     "category": "DeveloperTool",
     "shortDescription": "Clover",
-    "longDescription": "Installs Clover Cognition on your machine. Drives scripts/install.ps1 (Windows) and scripts/install.sh (macOS/Linux).",
-    "publisher": "Clover Cognition",
-    "copyright": "Copyright © 2026 Clover Cognition",
+    "longDescription": "Installs Clover on your machine. Drives scripts/install.ps1 (Windows) and scripts/install.sh (macOS/Linux).",
+    "publisher": "Clover",
+    "copyright": "Copyright © 2026 Clover",
     "targets": [
       "app",
       "dmg",

@@ -1,7 +1,7 @@
 {
   "name": "clover-whatsapp-bridge",
   "version": "1.0.0",
-  "description": "WhatsApp bridge for Clover Cognition using Baileys",
+  "description": "WhatsApp bridge for Clover using Baileys",
   "private": true,
   "type": "module",
   "scripts": {

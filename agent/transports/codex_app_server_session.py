@@ -331,7 +331,7 @@ class CodexAppServerSession:
             )
         self._client.initialize(
             client_name="clover",
-            client_title="Clover Cognition",
+            client_title="Clover",
             client_version=_get_clover_version(),
         )
         # Permission selection is intentionally NOT sent on thread/start.
