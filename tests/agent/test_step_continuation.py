@@ -142,3 +142,36 @@ def test_observer_maps_clover_incomplete_to_unfinished():
     import tools.agent_job_observer as ajo
 
     assert '"incomplete"' in inspect.getsource(ajo)
+
+
+def _todo_only(text, prior=None):
+    m = list(prior or [{"role": "user", "content": "x"}])
+    m.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "t1", "function": {"name": "todo", "arguments": "{}"}}]})
+    m.append({"role": "tool", "content": "ok"})
+    return {"final_response": text, "turn_exit_reason": DONE, "api_calls": 1,
+            "messages": m, "completed": True}
+
+
+def test_checklist_only_helper_is_nudged_once_to_do_real_work():
+    calls = []
+
+    def run(msg, hist):
+        calls.append(msg)
+        out = _res("Got the pictures.", DONE, prior=hist)
+        out["messages"][-2]["tool_calls"] = [{"id": "z", "function": {"name": "terminal"}}]
+        return out
+
+    out = sc.continue_until_done(_Agent(), _todo_only("All set."), limit=2, run=run)
+    assert calls == [sc.NO_WORK_NUDGE_MESSAGE]
+    assert out["continuation_kinds"] == ["no_work"]
+    assert not out.get("did_no_real_work")
+
+
+def test_checklist_only_helper_that_stays_idle_is_flagged_not_done():
+    def run(msg, hist):
+        return _todo_only("All set.", prior=hist)
+
+    out = sc.continue_until_done(_Agent(), _todo_only("All set."), limit=3, run=run)
+    assert out["continuation_kinds"] == ["no_work"]  # one firmer brief only
+    assert out["did_no_real_work"] is True

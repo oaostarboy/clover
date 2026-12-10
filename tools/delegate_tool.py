@@ -3804,9 +3804,16 @@ def _run_single_child(
         # ``final_response``; that text is the refusal, not the work.
         _turn_failed = bool(result.get("failed")) or bool(result.get("error"))
 
+        # A helper that only wrote its own checklist did not do the task, even
+        # when its closing text sounds finished (Stefano, 2026-12-09).
+        from agent.step_continuation import only_planned as _only_planned
+        _planning_only = (not interrupted) and (not _turn_failed) and _only_planned(result)
+
         if interrupted:
             status = "interrupted"
         elif _turn_failed:
+            status = "failed"
+        elif _planning_only:
             status = "failed"
         elif (_schema_retries and not summary.strip()
               and reported_outcome["status"] in {"partial", "blocked"}):
@@ -3953,7 +3960,13 @@ def _run_single_child(
         _tier_fallback = getattr(child, "_delegate_tier_fallback", None)
         if isinstance(_tier_fallback, str) and _tier_fallback:
             entry["tier_fallback"] = _tier_fallback
-        if status == "failed":
+        if status == "failed" and _planning_only:
+            entry["error"] = (
+                "The helper only updated its own checklist and did none of the "
+                "work. Nothing was done for this task; do it directly or retry."
+            )
+            entry["did_no_real_work"] = True
+        elif status == "failed":
             entry["error"] = (
                 result.get("error")
                 or result.get("failure_reason")

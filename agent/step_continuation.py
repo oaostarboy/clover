@@ -41,6 +41,17 @@ UNFINISHED_NUDGE_MESSAGE = (
     "Then give the final answer in the format the task asked for."
 )
 
+NO_WORK_NUDGE_MESSAGE = (
+    "[SYSTEM NOTICE: no work done] So far you only wrote or updated your own "
+    "checklist. A checklist is not the work. Do the task now with the real "
+    "tools (terminal, files, browser, web, code) and then give the final "
+    "answer. If something truly blocks you, name exactly what and why."
+)
+
+# Tools that only organise the agent's own plan. A run that called nothing
+# else did not do the task.
+PLANNING_ONLY_TOOLS = frozenset({"todo", "plan", "update_plan", "todo_write"})
+
 # A final answer that admits the work is unfinished. Kept narrow: phrases
 # workers actually use when they stop early, not any use of "incomplete".
 _UNFINISHED_RE = re.compile(
@@ -105,6 +116,22 @@ def quit_with_steps_left(result: Any, agent: Any = None) -> bool:
     return admits_unfinished(result.get("final_response"))
 
 
+def only_planned(result: Any) -> bool:
+    """True when the run called tools, and every call was a planning tool."""
+    if not isinstance(result, dict):
+        return False
+    msgs = result.get("messages")
+    if not isinstance(msgs, list):
+        return False
+    names = []
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                fn = (tc.get("function") if isinstance(tc, dict) else None) or {}
+                names.append(str(fn.get("name") or (tc.get("name") if isinstance(tc, dict) else "") or ""))
+    return bool(names) and all(n in PLANNING_ONLY_TOOLS for n in names)
+
+
 def made_tool_progress(result: Dict[str, Any], prior_len: int) -> bool:
     """True when messages after ``prior_len`` include a tool call."""
     msgs = result.get("messages")
@@ -163,6 +190,11 @@ def needs_continuation(result: Any, agent: Any = None) -> Optional[str]:
         return "budget"
     if quit_with_steps_left(result, agent):
         return "unfinished"
+    if (
+        str(result.get("turn_exit_reason") or "").startswith("text_response")
+        and only_planned(result)
+    ):
+        return "no_work"
     return None
 
 
@@ -189,16 +221,19 @@ def continue_until_done(
             break
         # One "keep going" nudge is enough; a second admission means it is
         # genuinely blocked, and the answer should say why.
-        if kind == "unfinished" and unfinished_nudges >= 1:
+        if kind in ("unfinished", "no_work") and unfinished_nudges >= 1:
             break
         history = result.get("messages")
         if not isinstance(history, list) or not history:
             break
-        if kinds and not made_tool_progress(result, leg_start):
+        if kinds and kinds[-1] != "no_work" and not made_tool_progress(result, leg_start):
             break  # the last resume did no real work; another won't help
         if kind == "budget":
             refresh_budget(agent)
             message = AUTO_CONTINUE_MESSAGE
+        elif kind == "no_work":
+            unfinished_nudges += 1
+            message = NO_WORK_NUDGE_MESSAGE
         else:
             unfinished_nudges += 1
             message = UNFINISHED_NUDGE_MESSAGE
@@ -224,6 +259,8 @@ def continue_until_done(
         nxt["api_calls"] = api_total
         leg_start = len(history)
         result = nxt
+    if only_planned(result):
+        result["did_no_real_work"] = True
     result["auto_continuations"] = len(kinds)
     result["continuation_kinds"] = kinds
     return result
