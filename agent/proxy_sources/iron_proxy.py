@@ -1351,7 +1351,8 @@ def ensure_audit_log(audit_path: Path) -> None:
         try:
             # Tighten perms even if the file already existed under a
             # slacker umask.
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
     except OSError as exc:
@@ -1853,7 +1854,7 @@ def start_proxy(
         ) from exc
     try:
         os.fchmod(log_fd, 0o600)  # tighten if file pre-existed
-    except OSError:
+    except (OSError, AttributeError):
         pass
     # Verify ownership — same st_uid check the pidfile uses.
     try:

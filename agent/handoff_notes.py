@@ -140,6 +140,15 @@ _TEE = re.compile(r"\btee\s+(?:-a\s+)?([^\s|;&<>()'\"]+)")
 _V4A_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File:\s*(.+?)\s*$", re.MULTILINE)
 
 
+
+def _fchmod_private(fd: int) -> None:
+    """Owner-only perms on an open file; os.fchmod does not exist on Windows."""
+    if hasattr(os, "fchmod"):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+
 def files_touched(name: str, args: Any) -> List[str]:
     """Paths a call wrote or edited, found cheaply from its arguments."""
     if not isinstance(args, dict):
@@ -386,7 +395,7 @@ def write_notes(delegation_id: str, text: str) -> Optional[Path]:
         fd, tmp = tempfile.mkstemp(prefix=f".{delegation_id}.", suffix=".tmp", dir=str(directory))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                os.fchmod(handle.fileno(), 0o600)
+                _fchmod_private(handle.fileno())
                 handle.write(body)
             os.replace(tmp, target)
         except BaseException:
@@ -776,7 +785,7 @@ def attach_known(path: Any, bullets: Sequence[str]) -> bool:
         fd, tmp = tempfile.mkstemp(prefix=".known.", suffix=".tmp", dir=str(target.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                os.fchmod(handle.fileno(), 0o600)
+                _fchmod_private(handle.fileno())
                 handle.write(body)
             os.replace(tmp, target)
         except BaseException:

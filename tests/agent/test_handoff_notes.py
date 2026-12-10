@@ -690,3 +690,11 @@ async def test_unified_style_the_reply_is_the_opener_alone_and_the_card_binds_un
     finally:
         da._ACK_EDITORS.clear()
         ac.reset_for_tests()
+
+
+def test_notes_are_written_when_os_fchmod_is_missing(monkeypatch, tmp_path):
+    """Windows has no os.fchmod; writing hand-off notes must still work."""
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    monkeypatch.setattr(hn, "notes_dir", lambda: tmp_path / "notes")
+    target = hn.write_notes("abc-123", "hello notes") if hasattr(hn, "write_notes") else None
+    assert target is not None and target.read_text(encoding="utf-8").strip()
