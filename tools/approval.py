@@ -2869,6 +2869,27 @@ _gateway_queues: dict[str, list] = {}        # session_key → [_ApprovalEntry, 
 _gateway_notify_cbs: dict[str, object] = {}  # session_key → callable(approval_data)
 
 
+_gateway_expired_cbs: dict[str, object] = {}  # session_key → callable(approval_data)
+
+
+def register_gateway_expired(session_key: str, cb) -> None:
+    """Register a per-session callback run when an approval prompt expires
+    with no answer, so the chat can be told plainly (not left silent)."""
+    with _lock:
+        _gateway_expired_cbs[session_key] = cb
+
+
+def _notify_approval_expired(session_key: str, approval_data: dict) -> None:
+    with _lock:
+        cb = _gateway_expired_cbs.get(session_key)
+    if cb is None:
+        return
+    try:
+        cb(dict(approval_data))
+    except Exception:
+        logger.warning("Approval-expired notice failed", exc_info=True)
+
+
 def register_gateway_notify(session_key: str, cb) -> None:
     """Register a per-session callback for sending approval requests to the user.
 
@@ -2889,6 +2910,7 @@ def unregister_gateway_notify(session_key: str) -> None:
     """
     with _lock:
         _gateway_notify_cbs.pop(session_key, None)
+        _gateway_expired_cbs.pop(session_key, None)
         entries = _gateway_queues.pop(session_key, [])
     for entry in entries:
         entry.event.set()
@@ -4741,6 +4763,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
                 touch_activity_if_due(_activity_state, "waiting for user approval")
 
     _drop_entry()
+
+    if not resolved:
+        _notify_approval_expired(session_key, approval_data)
 
     choice = entry.result
     # Normalize outcome for the post hook. Unresolved (timeout) and None both

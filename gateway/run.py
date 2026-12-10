@@ -6681,6 +6681,7 @@ class TurnRunner:
         # to the user immediately.
         from tools.approval import (
             register_gateway_notify,
+            register_gateway_expired,
             reset_current_session_key,
             set_current_session_key,
             unregister_gateway_notify,
@@ -6800,6 +6801,26 @@ class TurnRunner:
                     _approval_send_fut.result(timeout=15)
             except Exception as _e:
                 logger.error("Failed to send approval request: %s", _e)
+
+        def _approval_expired_sync(approval_data: dict) -> None:
+            """Tell the chat, in plain words, that nobody answered the prompt."""
+            what = _redact_approval_command(approval_data.get("command", "") or "")
+            what = (what[:160] + "…") if len(what) > 160 else what
+            text = (
+                f"I needed your OK to run {what or 'a command'} and didn't get it, "
+                f"so I stopped. Reply \"go\" and I'll ask again and retry."
+            )
+            _meta = dict(ctx._status_thread_metadata or {})
+            fut = safe_schedule_threadsafe(
+                ctx._status_adapter.send(
+                    ctx._status_chat_id, text, metadata=_interim_metadata(_meta),
+                ),
+                ctx._loop_for_step,
+                logger=logger,
+                log_message="Approval-expired notice scheduling error",
+            )
+            if fut is not None:
+                fut.result(timeout=15)
 
         # Keep real user text separate from API-only recovery guidance.  If
         # an auto-continue note is prepended below, persist the original
@@ -6946,6 +6967,7 @@ class TurnRunner:
         _approval_session_key = ctx.session_key or ""
         _approval_session_token = set_current_session_key(_approval_session_key)
         register_gateway_notify(_approval_session_key, _approval_notify_sync)
+        register_gateway_expired(_approval_session_key, _approval_expired_sync)
         try:
             # If _prepare_inbound_message_text buffered image paths for native
             # attachment, wrap the user turn as an OpenAI-style multimodal

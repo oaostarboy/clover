@@ -49,7 +49,9 @@ _COMPLETION_CHARS = 12_000
 
 _GOAL = (
     "Finish the user's request, which the parent started and did not finish. "
-    "Do not redo what the notes and findings already cover."
+    "Do not redo what the notes and findings already cover. Start working "
+    "with the real tools right away: a checklist is not the work, and you "
+    "must not stop until the request is done or you can name what blocks it."
 )
 _COMPLETION_GOAL = (
     "Finish integrating the helper results the parent was working through for "

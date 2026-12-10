@@ -514,6 +514,24 @@ def _owns_subagent_record(record: Dict[str, Any], parent_agent: Any) -> bool:
     }
 
 
+def _steer_to_finished_guidance(message: Optional[str]) -> str:
+    """What to do with a steer that no helper can receive any more.
+
+    The text is the user's follow-up; it must still get an answer in this
+    turn. Without this the model read the error as "nothing to do" and ended
+    the turn without replying (Stefano, 2026-12-09).
+    """
+    text = (message or "").strip()
+    if len(text) > 600:
+        text = text[:600] + " …"
+    return (
+        "THE USER'S MESSAGE WAS NOT DELIVERED TO ANY HELPER and still needs an "
+        "answer now. Do not end the turn silently: either do the work yourself "
+        "or start a new helper with action='spawn' for it, then reply to the "
+        f"user in this turn. The message was: {text!r}"
+    )
+
+
 def _handle_control_action(
     action: str,
     subagent_id: Optional[str],
@@ -583,10 +601,14 @@ def _handle_control_action(
                                "status": "continuation_cancelled",
                                "note": "The child already ended; its remaining follow-through was cancelled."})
     if record is None or not _owns_subagent_record(record, parent_agent):
+        extra = ""
+        if action == "steer" and (message or "").strip():
+            extra = " " + _steer_to_finished_guidance(message)
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "
             "may have already finished (its result arrives as a normal "
             "completion message). Use action='list' to see live children."
+            + extra
         )
 
     if action == "stop":
@@ -648,7 +670,7 @@ def _handle_control_action(
         return tool_error(
             f"Subagent '{sid}' is no longer accepting steering (finishing or "
             "already finished). Its result arrives as a normal completion "
-            "message; re-delegate a follow-up task if more work is needed."
+            "message. " + _steer_to_finished_guidance(text)
         )
 
     return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, or stop.")
@@ -3804,9 +3826,16 @@ def _run_single_child(
         # ``final_response``; that text is the refusal, not the work.
         _turn_failed = bool(result.get("failed")) or bool(result.get("error"))
 
+        # A helper that only wrote its own checklist did not do the task, even
+        # when its closing text sounds finished (Stefano, 2026-12-09).
+        from agent.step_continuation import only_planned as _only_planned
+        _planning_only = (not interrupted) and (not _turn_failed) and _only_planned(result)
+
         if interrupted:
             status = "interrupted"
         elif _turn_failed:
+            status = "failed"
+        elif _planning_only:
             status = "failed"
         elif (_schema_retries and not summary.strip()
               and reported_outcome["status"] in {"partial", "blocked"}):
@@ -3953,7 +3982,13 @@ def _run_single_child(
         _tier_fallback = getattr(child, "_delegate_tier_fallback", None)
         if isinstance(_tier_fallback, str) and _tier_fallback:
             entry["tier_fallback"] = _tier_fallback
-        if status == "failed":
+        if status == "failed" and _planning_only:
+            entry["error"] = (
+                "The helper only updated its own checklist and did none of the "
+                "work. Nothing was done for this task; do it directly or retry."
+            )
+            entry["did_no_real_work"] = True
+        elif status == "failed":
             entry["error"] = (
                 result.get("error")
                 or result.get("failure_reason")

@@ -576,12 +576,19 @@ class DeliveryRouter:
                     )
                 created_thread_id = await ensure_dm_topic(target.chat_id, target_thread_id)
                 if not created_thread_id:
-                    raise RuntimeError(
-                        f"Failed to create Telegram private DM topic '{target_thread_id}'"
+                    # Topics are off in this private chat (or Telegram refused
+                    # the topic). Post in the normal chat instead of failing:
+                    # the message matters more than the lane it lands in.
+                    logger.info(
+                        "Telegram Topics unavailable in chat %s; sending '%s' to the main chat instead",
+                        target.chat_id, target_thread_id,
                     )
-                target_thread_id = str(created_thread_id)
-                send_metadata["thread_id"] = target_thread_id
-                send_metadata["telegram_dm_topic_created_for_send"] = True
+                    is_named_telegram_private_topic = False
+                    named_telegram_private_topic_name = None
+                else:
+                    target_thread_id = str(created_thread_id)
+                    send_metadata["thread_id"] = target_thread_id
+                    send_metadata["telegram_dm_topic_created_for_send"] = True
             elif (
                 target.platform == Platform.TELEGRAM
                 and looks_like_telegram_private_chat_id(target.chat_id)

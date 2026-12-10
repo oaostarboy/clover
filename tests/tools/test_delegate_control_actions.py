@@ -710,3 +710,26 @@ def test_control_action_not_blocked_at_spawn_cap():
     )
     # And spawns remain blocked afterwards — the control call didn't reset it
     assert ctl2.before_call("delegate_task", {"goal": "c"}).action == "block"
+
+
+def test_steer_finished_helper_keeps_the_users_message_and_says_what_to_do():
+    out = _handle_control_action(
+        "steer", "sa-0-finished", "load a file and make a doc", _StubParent()
+    )
+    assert "No live subagent" in out
+    assert "load a file and make a doc" in out
+    assert "NOT DELIVERED" in out and "reply to the user" in out
+
+
+def test_steer_not_accepting_helper_keeps_the_users_message(monkeypatch):
+    import tools.delegate_tool as dt
+
+    parent = _StubParent()
+    child = _StubChild(parent)
+    _register("sid-ctl-steer-done", child)
+    monkeypatch.setattr(dt, "steer_subagent", lambda sid, text: False)
+    try:
+        out = _handle_control_action("steer", "sid-ctl-steer-done", "make a doc", parent)
+        assert "make a doc" in out and "NOT DELIVERED" in out
+    finally:
+        _unregister_subagent("sid-ctl-steer-done")
