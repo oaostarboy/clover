@@ -447,7 +447,10 @@ _GATEWAY_AUTH_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
-_GATEWAY_NO_PROVIDER_RE = re.compile(r"no\s+llm\s+provider\s+configured", re.IGNORECASE)
+_GATEWAY_NO_PROVIDER_RE = re.compile(
+    r"no\s+llm\s+provider\s+configured|isn'?t\s+signed\s+in\s+to\s+an\s+ai\s+service",
+    re.IGNORECASE,
+)
 
 _GATEWAY_RATE_LIMIT_RE = re.compile(
     r"(rate\s+limit|rate-limited|\b429\b|quota|usage\s+limit)",
@@ -793,6 +796,7 @@ _GATEWAY_PROVIDER_ERROR_SHAPE_RE = re.compile(
     r"api\s+(?:call\s+)?failed"
     r"|provider\s+authentication\s+failed"
     r"|no\s+llm\s+provider\s+configured"
+    r"|isn'?t\s+signed\s+in\s+to\s+an\s+ai\s+service"
     r"|non-retryable\s+error"
     r"|rate\s+limited\s+after\s+\d+\s+retries"
     r"|error\s+code\s*:"

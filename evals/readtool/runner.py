@@ -120,7 +120,7 @@ def run_task(task, model: str, provider: str, timeout_mult: float,
         )
     except Exception as exc:  # noqa: BLE001
         msg = f"{type(exc).__name__}: {exc}"
-        if "No LLM provider configured" in str(exc) or "authentication" in str(exc).lower():
+        if "signed in to an AI service" in str(exc) or "No LLM provider configured" in str(exc) or "authentication" in str(exc).lower():
             # Harness misconfiguration, not a model result. Abort the whole
             # run rather than writing poisoned zero-score records.
             raise SystemExit(f"ABORT (harness config error, not a result): {msg}")

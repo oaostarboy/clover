@@ -1482,9 +1482,9 @@ def init_agent(
                 if not getattr(agent, "_fallback_activated", False):
                     # No provider configured — reject with a clear message.
                     raise RuntimeError(
-                        "No LLM provider configured. Run `clover model` to "
-                        "select a provider, or run `clover setup` for first-time "
-                        "configuration."
+                        "This charm isn't signed in to an AI service yet. "
+                        "Open Settings \u2192 Providers \u2192 Accounts to sign in "
+                        "(or run `clover model` in a terminal)."
                     )
         # Bedrock GPT-5.5/5.6 use Bedrock Mantle's OpenAI Responses endpoint.
         # Runtime resolution uses api_key="aws-sdk" as the IAM-auth sentinel;

@@ -18,6 +18,10 @@ FIXTURE_NO_PROVIDER = (
     "agent init failed: No LLM provider configured. Run `clover model` to select "
     "a provider, or run `clover setup` for first-time configuration."
 )
+FIXTURE_NO_PROVIDER_PLAIN = (
+    "agent init failed: This charm isn't signed in to an AI service yet. "
+    "Open Settings \u2192 Providers \u2192 Accounts to sign in."
+)
 FIXTURE_NO_TOKEN = "agent init failed: No access token found for Clover Portal login."
 
 
@@ -111,3 +115,7 @@ def test_auto_retryable_set_and_predicate():
         assert not fr.is_auto_retryable(code)
     assert not fr.is_auto_retryable("")
     assert not fr.is_auto_retryable("nonsense")
+
+
+def test_plain_not_signed_in_is_missing_config():
+    assert fr.classify_agent_error(FIXTURE_NO_PROVIDER_PLAIN) == fr.MISSING_CONFIG

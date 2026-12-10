@@ -92,7 +92,7 @@ function attentionReasonFromError(errorTextOrReason: unknown) {
     return null
   }
 
-  if (/no llm provider|no access token|not configured|no api key|missing api key/.test(text)) {
+  if (/no llm provider|signed in to an ai service|no access token|not configured|no api key|missing api key/.test(text)) {
     return 'missing_config'
   }
 
