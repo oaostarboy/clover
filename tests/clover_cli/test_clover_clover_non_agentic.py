@@ -38,7 +38,7 @@ from clover_cli.model_switch import (
 )
 def test_matches_real_clover_clover_chat_models(model_name: str) -> None:
     assert is_clover_clover_non_agentic(model_name), (
-        f"expected {model_name!r} to be flagged as Clover 3/4"
+        f"expected {model_name!r} to be flagged as Clover Clover 3/4"
     )
     assert _check_clover_model_warning(model_name) == _CLOVER_MODEL_WARNING
 

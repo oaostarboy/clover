@@ -4776,8 +4776,8 @@ def _build_compact_banner() -> str:
     dim_color = _skin.get_color("banner_dim", "#B8860B") if _skin else "#B8860B"
 
     if skin_name == "boring":  # the plain classic look; Clo ("default") uses its branding
-        line1 = "☘ CLOVER - AI Agent Framework"
-        tiny_line = "☘ CLOVER"
+        line1 = "☘ CLOVER CLOVER - AI Agent Framework"
+        tiny_line = "☘ CLOVER CLOVER"
     else:
         agent_name = _skin.get_branding("agent_name", "Clover") if _skin else "Clover"
         line1 = f"{agent_name} - AI Agent Framework"
@@ -8974,7 +8974,7 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                     "[dim]   Fix: Set model.context_length in config.yaml, or increase your server's context setting[/]"
                 )
 
-        # Warn if the configured model is a Clover LLM (not agentic)
+        # Warn if the configured model is a Clover Clover LLM (not agentic)
         from clover_cli.model_switch import is_clover_clover_non_agentic
 
         model_name = getattr(self, "model", "") or ""
