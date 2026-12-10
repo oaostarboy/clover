@@ -402,3 +402,24 @@ def test_local_delivery_writes_non_ascii_on_windows_codepage(tmp_path, monkeypat
     written = Path(result["path"]).read_text(encoding="utf-8")
     assert "完了 ✅ café" in written
     assert "日次レポート" in written
+
+
+class NoTopicsAdapter(RecordingAdapter):
+    async def ensure_dm_topic(self, chat_id, topic_name, force_create=False):
+        self.ensure_dm_topic_calls.append({"chat_id": chat_id, "topic_name": topic_name})
+        return None  # Telegram: Topics is off in this private chat
+
+
+@pytest.mark.asyncio
+async def test_named_topic_falls_back_to_main_chat_when_topics_are_off(tmp_path, monkeypatch):
+    monkeypatch.setattr("gateway.delivery.get_clover_home", lambda: tmp_path)
+    adapter = NoTopicsAdapter()
+    router = DeliveryRouter(GatewayConfig(), adapters={Platform.TELEGRAM: adapter})
+    target = DeliveryTarget.parse("telegram:9096120139:Clover — Proactive check-in")
+
+    await router._deliver_to_platform(target, "good morning", metadata=None)
+
+    assert len(adapter.calls) == 1
+    call = adapter.calls[0]
+    assert call["chat_id"] == "9096120139" and call["content"] == "good morning"
+    assert "thread_id" not in (call["metadata"] or {})
