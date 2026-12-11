@@ -281,13 +281,26 @@ def _read_entries(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     return valid
 
 
+def _replace_with_retry(tmp: Path, dest: Path, retries: int = 6) -> None:
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.15)
+
+
 def _write_entries(path: Path, entries: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"entries": entries}, fh, sort_keys=True)
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     finally:
         try:
             tmp.unlink(missing_ok=True)

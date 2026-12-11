@@ -51,12 +51,31 @@ def load(home: Path) -> Dict[str, Any]:
     return _empty()
 
 
+def _replace_with_retry(tmp: Path, dest: Path, retries: int = 6) -> None:
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.15)
+
+
 def save(home: Path, data: Dict[str, Any]) -> None:
     p = store_path(home)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, p)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        _replace_with_retry(tmp, p)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- splitting

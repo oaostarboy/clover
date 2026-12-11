@@ -434,7 +434,7 @@ async def handle_ws(
         if not ready_ok:
             disconnect_reason = "ready_send_failed"
             send_failures += 1
-            _log.error("ws ready frame send failed peer=%s", peer)
+            _log.debug("ws ready frame send failed peer=%s", peer)
             return
 
         while True:

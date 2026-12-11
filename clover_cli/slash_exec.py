@@ -160,24 +160,69 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
     from agent.i18n import t
     from clover_cli.commands import gateway_help_lines
 
-    lines = [
-        t("gateway.help.header"),
-        *gateway_help_lines(),
-    ]
+    query = (ctx.args or "").strip()
+    builtin_lines = list(gateway_help_lines())
+    skill_cmds: dict = {}
     try:
         from agent.skill_commands import get_skill_commands
-        skill_cmds = get_skill_commands()
-        if skill_cmds:
-            lines.append(t("gateway.help.skill_header", count=len(skill_cmds)))
-            # Show first 10, then point to /commands for the rest
-            sorted_cmds = sorted(skill_cmds)
-            for cmd in sorted_cmds[:10]:
-                lines.append(f"`{cmd}` — {skill_cmds[cmd]['description']}")
-            if len(sorted_cmds) > 10:
-                lines.append(t("gateway.help.more_use_commands", count=len(sorted_cmds) - 10))
+        skill_cmds = get_skill_commands() or {}
     except Exception:
-        pass
-    return CommandReply("\n".join(lines), format="markdown")
+        skill_cmds = {}
+
+    if query:
+        q_low = query.lower()
+        if q_low == "skills":
+            if not skill_cmds:
+                return CommandReply("No skill commands installed.", format="markdown")
+            lines = [t("gateway.help.skill_header", count=len(skill_cmds))]
+            sorted_cmds = sorted(skill_cmds)
+            for cmd in sorted_cmds[:30]:
+                lines.append(f"`{cmd}` — {skill_cmds[cmd]['description']}")
+            if len(sorted_cmds) > 30:
+                lines.append(t("gateway.help.more_use_commands", count=len(sorted_cmds) - 30))
+            return CommandReply("\n".join(lines), format="markdown")
+
+        matched = [ln for ln in builtin_lines if q_low in ln.lower()]
+        for cmd in sorted(skill_cmds):
+            desc = skill_cmds[cmd].get("description", "")
+            entry = f"`{cmd}` — {desc}"
+            if q_low in cmd.lower() or q_low in desc.lower():
+                matched.append(entry)
+        if not matched:
+            shown = query if len(query) <= 60 else query[:60] + "…"
+            return CommandReply(
+                f'No command matches "{shown}". Type /commands to list all commands.',
+                format="markdown",
+            )
+        lines = [t("gateway.help.header"), *matched[:40]]
+        if len(matched) > 40:
+            lines.append(t("gateway.help.more_use_commands", count=len(matched) - 40))
+        return CommandReply("\n".join(lines), format="markdown")
+
+    lines = [
+        t("gateway.help.header"),
+        *builtin_lines,
+    ]
+    if skill_cmds:
+        lines.append(t("gateway.help.skill_header", count=len(skill_cmds)))
+        sorted_cmds = sorted(skill_cmds)
+        for cmd in sorted_cmds[:10]:
+            lines.append(f"`{cmd}` — {skill_cmds[cmd]['description']}")
+        if len(sorted_cmds) > 10:
+            lines.append(t("gateway.help.more_use_commands", count=len(sorted_cmds) - 10))
+    body = "\n".join(lines)
+    if (ctx.surface or "").lower() == "telegram" and len(body) > 3900:
+        kept: list[str] = []
+        size = 0
+        footer = "\n\nMore commands available — type `/commands` or `/help <topic>`."
+        budget = 3900 - len(footer)
+        for ln in lines:
+            if size + len(ln) + 1 > budget:
+                break
+            kept.append(ln)
+            size += len(ln) + 1
+        body = "\n".join(kept) + footer
+    return CommandReply(body, format="markdown")
 
 
 def _exec_commands(ctx: CommandContext) -> CommandReply:

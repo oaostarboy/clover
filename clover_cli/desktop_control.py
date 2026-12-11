@@ -869,7 +869,7 @@ def _setup_audit_log() -> None:
     if any(getattr(h, "_clover_desk", False) for h in _log.handlers):
         return
     try:
-        from logging.handlers import RotatingFileHandler
+        from clover_logging import RotatingFileHandler
 
         from clover_constants import get_clover_home
 

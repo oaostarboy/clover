@@ -1723,6 +1723,8 @@ def setup_terminal_backend(config: dict):
                     [uv_bin, "pip", "install", "--python", sys.executable, "vercel"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stdin=subprocess.DEVNULL,
                 )
             else:
@@ -1730,6 +1732,8 @@ def setup_terminal_backend(config: dict):
                     [sys.executable, "-m", "pip", "install", "vercel"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stdin=subprocess.DEVNULL,
                 )
             if result.returncode == 0:

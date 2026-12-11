@@ -385,7 +385,7 @@ def proactive_command(args: str = "", *, can_change: bool, show_commands: bool =
                             root[section] = copy.deepcopy(values)
                 root["enabled"] = enabled
                 note = _persist(raw, updated) + "\n"
-        elif action not in {"", "status"}:
+        elif action not in {"", "status", "setup"}:
             return MIGRATION
         saved = _raw().get("proactive", {})
         effective_root = config_api.load_config(migrate=False).get("proactive", {})
@@ -395,6 +395,7 @@ def proactive_command(args: str = "", *, can_change: bool, show_commands: bool =
         return str(exc)
     except Exception:
         return FAILED
+    is_status = action in {"status", "setup"}
     saved_state, effective_state = ("On" if persisted.enabled else "Off"), ("On" if effective.enabled else "Off")
     text = f"Proactive: {effective_state}\n" + note
     if persisted != effective or _choices(saved) != _choices(effective_root):
@@ -402,10 +403,12 @@ def proactive_command(args: str = "", *, can_change: bool, show_commands: bool =
         text += "Saved choices: " + _describe(saved) + "\n"
     elif effective.enabled and not effective.active:
         text += f"Mode: {effective.mode} (not active).\n"
-    if action == "status":
+    if is_status:
         text += (f"Effective settings: {effective_state} (mode: {effective.mode}); "
                  "in-flight turns keep their current context. No restart required.\n")
-    if action or effective.enabled:
+    if action in {"off", "disable"}:
+        text += "Saved choices (kept for later): " + _describe(effective_root) + "\n"
+    elif action or effective.enabled:
         text += _describe(effective_root) + "\n"
     else:
         text += PRESET_SUMMARY + "\n"
@@ -413,7 +416,7 @@ def proactive_command(args: str = "", *, can_change: bool, show_commands: bool =
         text += "On resumes saved choices; Off keeps them.\n"
     if action in {"off", "disable"}:
         text += "Independent schedules/loops keep running.\n"
-    if action == "status":
+    if is_status:
         text += ("No new jobs, external-action permission or extra model-call opt-in. "
                  "Existing schedules and explicit advanced opt-ins stay unchanged.\n" + OPTIONAL + "\n")
     if can_change:

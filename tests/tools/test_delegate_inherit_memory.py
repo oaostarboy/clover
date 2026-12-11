@@ -8,10 +8,11 @@ import pytest
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CLOVER_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
     mem = tmp_path / "memories"
     mem.mkdir()
-    (mem / "USER.md").write_text("Logins: never ask Ant, use the Zen session\n")
-    (mem / "MEMORY.md").write_text("MARKER-MEMORY-7731 project note\n")
+    (mem / "USER.md").write_text("Logins: never ask Ant, use the Zen session\n", encoding="utf-8")
+    (mem / "MEMORY.md").write_text("MARKER-MEMORY-7731 project note\n", encoding="utf-8")
     return tmp_path
 
 
@@ -58,8 +59,8 @@ def test_child_cannot_write_memory(home):
     assert "memory" in d.DELEGATE_BLOCKED_TOOLS
     assert not hasattr(child._memory_store, "add")
     assert "memory" not in child.valid_tool_names
-    before = (home / "memories" / "USER.md").read_text()
-    assert (home / "memories" / "USER.md").read_text() == before
+    before = (home / "memories" / "USER.md").read_text(encoding="utf-8")
+    assert (home / "memories" / "USER.md").read_text(encoding="utf-8") == before
 
 
 def test_parent_without_store_still_inherits_from_disk(home):

@@ -19212,6 +19212,97 @@ def _dashboard_forwarded_allow_ips(dashboard_config: dict[str, Any]) -> list[str
     return trusted
 
 
+_TRANSIENT_ACCEPT_WINERRORS = frozenset({
+    64,     # ERROR_NETNAME_DELETED (peer sent RST mid-AcceptEx handshake)
+    1236,   # ERROR_CONNECTION_ABORTED (local stack aborted half-open peer)
+    10053,  # WSAECONNABORTED
+    10054,  # WSAECONNRESET
+})
+
+
+def _is_transient_accept_error(exc: BaseException) -> bool:
+    """True when an AcceptEx failure came from a peer dropping mid-handshake,
+    not from a broken listening socket."""
+    if isinstance(exc, (ConnectionAbortedError, ConnectionResetError)):
+        return True
+    if isinstance(exc, OSError):
+        return getattr(exc, "winerror", None) in _TRANSIENT_ACCEPT_WINERRORS
+    return False
+
+
+def _install_resilient_proactor_accept(loop: Any) -> Any:
+    """Guard ``IocpProactor.accept`` so a client RST mid-handshake re-arms
+    ``accept`` instead of propagating into ``BaseProactorEventLoop._start_serving``
+    (which closes the listening socket permanently on any ``OSError``)."""
+    proactor = getattr(loop, "_proactor", None)
+    orig_accept = getattr(proactor, "accept", None)
+    if proactor is None or not callable(orig_accept):
+        return loop
+
+    def _safe_accept(listener: Any) -> asyncio.Future:
+        outer = loop.create_future()
+
+        def _arm() -> None:
+            if outer.done():
+                return
+            if loop.is_closed() or getattr(listener, "fileno", lambda: -1)() == -1:
+                if not outer.done():
+                    outer.cancel()
+                return
+            try:
+                inner = orig_accept(listener)
+            except BaseException as exc:
+                if _is_transient_accept_error(exc) and getattr(listener, "fileno", lambda: -1)() != -1 and not loop.is_closed():
+                    loop.call_soon(_arm)
+                    return
+                if not outer.done():
+                    outer.set_exception(exc)
+                return
+
+            def _on_inner_done(fut: asyncio.Future) -> None:
+                if outer.done():
+                    if not fut.cancelled():
+                        with contextlib.suppress(BaseException):
+                            conn_addr = fut.result()
+                            if isinstance(conn_addr, tuple) and conn_addr:
+                                conn_addr[0].close()
+                    return
+                if fut.cancelled():
+                    outer.cancel()
+                    return
+                exc = fut.exception()
+                if exc is not None:
+                    if (
+                        _is_transient_accept_error(exc)
+                        and not loop.is_closed()
+                        and getattr(listener, "fileno", lambda: -1)() != -1
+                    ):
+                        loop.call_soon(_arm)
+                        return
+                    outer.set_exception(exc)
+                    return
+                outer.set_result(fut.result())
+
+            inner.add_done_callback(_on_inner_done)
+            outer.add_done_callback(
+                lambda o: inner.cancel() if o.cancelled() and not inner.done() else None
+            )
+
+        _arm()
+        return outer
+
+    proactor.accept = _safe_accept
+    return loop
+
+
+def _resilient_proactor_loop_factory(base_factory: Any):
+    """Wrap a ProactorEventLoop factory with transient-RST accept recovery."""
+    def _factory():
+        return _install_resilient_proactor_accept(base_factory())
+
+    return _factory
+
+
 def start_server(
     host: str = "127.0.0.1",
     port: int = 9119,
@@ -19681,6 +19772,8 @@ def start_server(
         from uvicorn._compat import asyncio_run as _runner
 
         _loop_factory = config.get_loop_factory()
+        if _loop_factory is getattr(asyncio, "ProactorEventLoop", None):
+            _loop_factory = _resilient_proactor_loop_factory(_loop_factory)
     except Exception:
         _runner = None
         _loop_factory = None

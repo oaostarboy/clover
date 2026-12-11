@@ -26446,13 +26446,15 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
     async def _restore_telegram_topic_session(self, event: MessageEvent, raw_session_id: str) -> str:
         """Restore an existing Telegram-owned Clover session into this topic."""
         source = event.source
+        raw_clean = " ".join((raw_session_id or "").split())
+        shown_id = raw_clean if len(raw_clean) <= 60 else raw_clean[:60] + "…"
         session_id = await self._session_db.resolve_session_id(raw_session_id.strip())
         if not session_id:
-            return f"Session not found: {raw_session_id.strip()}"
+            return f"Session not found: {shown_id}"
 
         session = await self._session_db.get_session(session_id)
         if not session:
-            return f"Session not found: {raw_session_id.strip()}"
+            return f"Session not found: {shown_id}"
         if str(session.get("source") or "") != "telegram":
             return "That session is not a Telegram session and cannot be restored into this topic."
         if str(session.get("user_id") or "") != str(source.user_id):
@@ -32555,7 +32557,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             """
             if log_queue is None:
                 return
-            from logging.handlers import RotatingFileHandler
+            from clover_logging import RotatingFileHandler
 
             from agent.redact import RedactingFormatter
 
