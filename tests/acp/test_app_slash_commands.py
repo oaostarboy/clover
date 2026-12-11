@@ -124,8 +124,8 @@ def test_update_spawns_shared_updater_and_streams_output(agent, manager, tmp_pat
 
     def fake_spawn(home, action, **kw):
         spawned["home"], spawned["action"] = home, action
-        (home / ".update_output.txt").write_text("Fetching...\nDone.\n")
-        (home / ".update_exit_code").write_text("0")
+        (home / ".update_output.txt").write_text("Fetching...\nDone.\n", encoding="utf-8")
+        (home / ".update_exit_code").write_text("0", encoding="utf-8")
         return None
 
     with patch("clover_cli.chat_commands.update_precheck", return_value=None), \
@@ -148,7 +148,7 @@ def test_update_does_not_write_gateway_pending_marker(agent, manager, tmp_path, 
         err = chat_commands.spawn_update(tmp_path, "update")
     assert err is None
     argv = popen.call_args.args[0]
-    assert "update --gateway" in argv[-1]
+    assert ("update --gateway" in argv[-1]) or (argv[-2:] == ["update", "--gateway"])
     assert not (tmp_path / ".update_pending.json").exists()
 
 

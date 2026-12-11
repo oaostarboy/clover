@@ -2827,6 +2827,16 @@ def run_doctor(args):
             (PROJECT_ROOT, "ui-tui workspace", ["--workspace", "ui-tui"]),
             (_whatsapp_bridge_dir, "WhatsApp bridge", []),
         ]
+        if npm_audit_targets:
+            print(
+                f"  {color('Checking Node.js package advisories…', Colors.DIM)}",
+                end="",
+                flush=True,
+            )
+        _audit_env = os.environ.copy()
+        _audit_env["NPM_CONFIG_UPDATE_NOTIFIER"] = "false"
+        _audit_env["NO_UPDATE_NOTIFIER"] = "1"
+        _printed_audit_progress = bool(npm_audit_targets)
         for npm_dir, label, audit_extra in npm_audit_targets:
             # For workspace-scoped audits run from PROJECT_ROOT the
             # node_modules check must use the workspace root; standalone dirs
@@ -2840,9 +2850,13 @@ def run_doctor(args):
                 audit_result = subprocess.run(
                     [_npm_bin, "audit", "--json", *audit_extra],
                     cwd=str(npm_dir),
-                    capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
+                    env=_audit_env,
+                    capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10,
                     stdin=subprocess.DEVNULL,
                 )
+                if _printed_audit_progress:
+                    print("\r" + " " * 70 + "\r", end="", flush=True)
+                    _printed_audit_progress = False
                 import json as _json
                 audit_data = _json.loads(audit_result.stdout) if audit_result.stdout.strip() else {}
                 vuln_count = audit_data.get("metadata", {}).get("vulnerabilities", {})
@@ -2903,6 +2917,8 @@ def run_doctor(args):
                     )
             except Exception:
                 pass
+        if _printed_audit_progress:
+            print("\r" + " " * 70 + "\r", end="", flush=True)
 
     if _is_termux():
         check_info("Termux compatibility fallbacks:")

@@ -76,16 +76,48 @@ def _prune(entries: dict[str, dict], now: float) -> dict[str, dict]:
     return dict(newest)
 
 
+def _replace_with_retry(tmp: str | Path, dest: Path, retries: int = 6) -> None:
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.15)
+
+
+def _unlink_with_retry(path: Path, retries: int = 6) -> None:
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.15)
+
+
 def _store(path: Path, entries: dict[str, dict]) -> None:
     if not entries:
-        path.unlink(missing_ok=True)
-        return
+        try:
+            _unlink_with_retry(path)
+            return
+        except PermissionError:
+            # If another Windows handle keeps unlink from removing the file,
+            # overwrite with an empty map in-place so stale prompts cannot replay.
+            path.write_text("{}", encoding="utf-8")
+            return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".turn-marker-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(entries, f)
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     except Exception:
         try:
             os.unlink(tmp)

@@ -32555,7 +32555,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             """
             if log_queue is None:
                 return
-            from logging.handlers import RotatingFileHandler
+            from clover_logging import RotatingFileHandler
 
             from agent.redact import RedactingFormatter
 

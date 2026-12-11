@@ -15,7 +15,12 @@ _profile_scoped = _registry.profile_scoped
 def _(rid, params: dict) -> dict:
     sid = uuid.uuid4().hex[:8]
     key = _new_session_key()
-    cols = int(params.get("cols", 80))
+    try:
+        cols = int(params.get("cols", 80))
+    except (TypeError, ValueError):
+        return _err(rid, -32602, "invalid params: cols must be an integer")
+    if cols <= 0:
+        return _err(rid, -32602, "invalid params: cols must be positive")
     history = _coerce_seed_history(params.get("messages"))
     title = str(params.get("title") or "").strip()
     # When set, this is a branch: the new chat copies an existing conversation's
@@ -176,9 +181,14 @@ def _(rid, params: dict) -> dict:
             if params.get("helper_parent_id"):
                 from clover_cli.session_helpers import session_helper_page
 
+                try:
+                    h_limit = int(params.get("limit", 20))
+                    h_offset = int(params.get("offset", 0))
+                except (TypeError, ValueError):
+                    return _err(rid, -32602, "invalid params: limit and offset must be integers")
                 return _ok(rid, session_helper_page(
                     db, str(params["helper_parent_id"]),
-                    limit=params.get("limit", 20), offset=params.get("offset", 0),
+                    limit=h_limit, offset=h_offset,
                 ))
             # Resume picker should surface human conversation sessions from every
             # user-facing surface — CLI, TUI, all gateway platforms (including new
@@ -250,7 +260,16 @@ def _(rid, params: dict) -> dict:
                     },
                 )
 
-            limit = int(params.get("limit", 200) or 200)
+            raw_limit = params.get("limit", 200)
+            if raw_limit is None or raw_limit == "":
+                limit = 200
+            else:
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    return _err(rid, -32602, "invalid params: limit must be an integer")
+            if limit <= 0:
+                limit = 200
             # ``include_hidden``: surfaces that OWN hidden sessions (the Bots
             # pane's per-profile browser, plugin session pickers) need to list
             # them; the flag stays off for the resume picker and every other

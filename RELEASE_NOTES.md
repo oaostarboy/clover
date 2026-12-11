@@ -21,6 +21,7 @@ HOW TO EDIT (by hand, at release time)
 - Click any file card in chat to open it directly in your computer's default app.
 - Connect missing accounts with one tap right from a charm's reply in chat.
 - Scanning the desktop QR code from iPhone works reliably again, even on sharp displays.
+- Better email domain detection, safer sign-in handling, and steadier Windows background saves.
 - Smoother Windows background checks, clearer live step details, and ChatGPT sign-in fixes.
 
 ## 2.1.27 | Clover C2.1.27 | 2026-12-09

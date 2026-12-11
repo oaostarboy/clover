@@ -574,6 +574,8 @@ def _run_delivery(argv: list[str], dm_file: str, *, stdin_file: bool) -> int:
                 check=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=subprocess.DEVNULL,
             )
             if proc.returncode != 0:
@@ -590,6 +592,8 @@ def _run_delivery(argv: list[str], dm_file: str, *, stdin_file: bool) -> int:
                         check=False,
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         stdin=subprocess.DEVNULL,
                     )
             # Re-emit the transport's streams: stdout is the reply text the

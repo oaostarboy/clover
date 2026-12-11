@@ -15,14 +15,20 @@ Sign-in kinds
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
+import html
 import json
 import os
+import re
 import secrets
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse, parse_qs
 
 CONNECTED = "connected"
@@ -68,14 +74,14 @@ CATALOG: tuple[Connector, ...] = (
     Connector("gmail", "Gmail", "email", "oauth", "google-gmail", "google",
               _GM + (_G + "gmail.readonly", _G + "gmail.send", _G + "gmail.modify",
                                   _G + "contacts.readonly"),
-              "Read and send email", aliases=("google mail", "googlemail")),
+              "Read and send email", aliases=("google mail", "googlemail", "g mail", "gmial")),
     Connector("google-calendar", "Google Calendar", "calendar", "oauth", "google-calendar", "google",
               _GM + (_G + "calendar",), "See and add events", aliases=("gcal", "calendar")),
     Connector("google-drive", "Google Drive", "files", "oauth", "google-drive", "google",
               _GM + (_G + "drive.file",), "Open and save files Clover creates or you pick", aliases=("drive", "gdrive")),
     Connector("outlook", "Outlook", "email", "oauth", "microsoft-outlook", "microsoft",
               ("offline_access", "openid", "email", "User.Read", "Mail.ReadWrite", "Mail.Send"),
-              "Read and send email", aliases=("hotmail", "live", "microsoft 365", "m365", "office 365")),
+              "Read and send email", aliases=("hotmail", "live", "microsoft 365", "m365", "office 365", "outlok")),
     Connector("microsoft-calendar", "Microsoft Calendar", "calendar", "oauth", "microsoft-outlook", "microsoft",
               ("offline_access", "openid", "email", "User.Read", "Calendars.ReadWrite"), "See and add events"),
     Connector("onedrive", "OneDrive", "files", "oauth", "microsoft-onedrive", "microsoft",
@@ -116,16 +122,55 @@ _DOMAIN_MAP = {
     "outlook.com": "outlook", "hotmail.com": "outlook", "live.com": "outlook", "msn.com": "outlook",
     "outlook.fr": "outlook", "hotmail.fr": "outlook", "live.ca": "outlook", "hotmail.ca": "outlook",
     "icloud.com": "icloud", "me.com": "icloud", "mac.com": "icloud",
-    "zoho.com": "zoho", "zohomail.com": "zoho", "zoho.eu": "zoho",
+    "zoho.com": "zoho", "zohomail.com": "zoho", "zoho.eu": "zoho", "zohomail.eu": "zoho",
+    "zohocloud.ca": "zoho", "zohomail.ca": "zoho", "zoho.in": "zoho", "zohomail.in": "zoho",
+    "zoho.com.au": "zoho", "zohomail.com.au": "zoho", "zoho.jp": "zoho", "zohomail.jp": "zoho",
+    "zoho.sa": "zoho", "zohomail.sa": "zoho",
     "yahoo.com": "yahoo", "ymail.com": "yahoo", "yahoo.ca": "yahoo", "yahoo.fr": "yahoo", "rocketmail.com": "yahoo",
 }
+
+_ZOHO_REGIONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    ((".zohocloud.ca", ".zohomail.ca", ".ca"), "zohocloud.ca"),
+    ((".zoho.eu", ".zohomail.eu", ".eu"), "zoho.eu"),
+    ((".zoho.in", ".zohomail.in", ".in"), "zoho.in"),
+    ((".zoho.com.au", ".zohomail.com.au", ".com.au"), "zoho.com.au"),
+    ((".zoho.jp", ".zohomail.jp", ".jp"), "zoho.jp"),
+    ((".zoho.sa", ".zohomail.sa", ".sa"), "zoho.sa"),
+)
+_ZOHO_MX_SUFFIXES = (
+    "zoho.com", "zoho.eu", "zohomail.com", "zohocloud.ca",
+    "zoho.in", "zoho.com.au", "zoho.jp", "zoho.sa",
+)
+_SAFE_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
 
 def _mx_hosts(domain: str) -> list[str]:
     """MX lookup, best effort (custom domains on Google Workspace / Microsoft 365)."""
+    domain = (domain or "").strip().lower().rstrip(".")
+    if not _SAFE_DOMAIN_RE.match(domain):
+        return []
     try:
         import dns.resolver  # type: ignore
         return [str(r.exchange).rstrip(".").lower() for r in dns.resolver.resolve(domain, "MX")]
+    except ImportError:
+        pass
+    except Exception:
+        return []
+    try:
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 3.0,
+            "stdin": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(["nslookup", "-type=mx", domain], **kwargs)
+        out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+        hosts = [m.rstrip(".").lower() for m in re.findall(r"mail exchanger\s*=\s*(?:\d+\s+)?([^\s,]+)", out, re.I)]
+        return [h for h in hosts if "." in h]
     except Exception:
         return []
 
@@ -133,19 +178,23 @@ def _mx_hosts(domain: str) -> list[str]:
 def detect_provider(email: str, mx_lookup: Callable[[str], list[str]] = _mx_hosts) -> dict:
     """Work out the connector for an address. Returns ``{id, name, kind, email, reason}``."""
     addr = (email or "").strip().lower()
-    if "@" not in addr or addr.startswith("@") or addr.endswith("@"):
+    if "@" not in addr or addr.startswith("@") or addr.endswith("@") or any(ch.isspace() for ch in addr):
         return {"id": None, "reason": "not_an_address", "email": addr}
-    domain = addr.rsplit("@", 1)[1]
+    local, domain = addr.rsplit("@", 1)
+    if not local or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        return {"id": None, "reason": "not_an_address", "email": addr}
     cid = _DOMAIN_MAP.get(domain)
     reason = "known_domain"
+    mx_found: list[str] = []
     if not cid:
         reason = "mail_server"
-        for host in mx_lookup(domain):
+        mx_found = mx_lookup(domain)
+        for host in mx_found:
             if host.endswith(("google.com", "googlemail.com")):
                 cid = "gmail"
             elif host.endswith(("mail.protection.outlook.com", "outlook.com")):
                 cid = "outlook"
-            elif host.endswith(("zoho.com", "zoho.eu", "zohomail.com")):
+            elif host.endswith(_ZOHO_MX_SUFFIXES):
                 cid = "zoho"
             elif host.endswith(("icloud.com", "mail.me.com")):
                 cid = "icloud"
@@ -156,7 +205,10 @@ def detect_provider(email: str, mx_lookup: Callable[[str], list[str]] = _mx_host
     if not cid:
         cid, reason = "other-email", "unknown"
     c = _BY_ID[cid]
-    return {"id": cid, "name": c.name, "kind": c.kind, "email": addr, "reason": reason}
+    res: dict[str, Any] = {"id": cid, "name": c.name, "kind": c.kind, "email": addr, "reason": reason}
+    if mx_found:
+        res["mx"] = mx_found
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -175,16 +227,36 @@ def _path(cid: str) -> Path:
     return store_dir() / f"{cid}.json"
 
 
+def _replace_with_retry(tmp: Path | str, dest: Path | str, retries: int = 6) -> None:
+    """Replace ``dest`` with ``tmp``, retrying brief Windows sharing-violation locks."""
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.15)
+
+
 def _write(cid: str, data: dict) -> None:
     d = store_dir()
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     p = _path(cid)
-    tmp = p.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    os.replace(tmp, p)
+    tmp = d / f".{cid}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        _replace_with_retry(tmp, p)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _read(cid: str) -> Optional[dict]:
@@ -225,8 +297,11 @@ def _bundled(provider: str) -> dict:
 
     ``CLOVER_CONNECT_DEFAULTS`` names the file (else ``<home>/connect-defaults.json``): ``{"google": {"client_id": ..., "client_secret": ...}, ...}``.
     """
-    paths = [os.environ.get("CLOVER_CONNECT_DEFAULTS", "").strip()]
-    paths += [str(_home() / "connect-defaults.json"), str(Path.home() / ".clover" / "connect-defaults.json")]
+    explicit = os.environ.get("CLOVER_CONNECT_DEFAULTS", "").strip()
+    paths = [explicit] if explicit else [
+        str(_home() / "connect-defaults.json"),
+        str(Path.home() / ".clover" / "connect-defaults.json"),
+    ]
     for path in paths:
         if not path:
             continue
@@ -494,10 +569,15 @@ def start_signin_listener(post: Callable[[str, dict], dict] = _post_form, timeou
                 self.send_response(404); self.end_headers(); return
             try:
                 out = complete_signin(self.path, post)
-                msg = b"%s is connected" % _BY_ID[out["id"]].name.encode()
+                text = f"{_BY_ID[out['id']].name} is connected"
                 code = 200
+            except HTTPError:
+                text = "Sign-in didn't finish. Go back to Clover and try again."
+                code = 400
             except Exception as exc:  # shown in plain words
-                msg, code = str(exc).encode(), 400
+                text = str(exc) or "Sign-in didn't finish. Go back to Clover and try again."
+                code = 400
+            msg = html.escape(text).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -509,22 +589,37 @@ def start_signin_listener(post: Callable[[str, dict], dict] = _post_form, timeou
 
     srv = HTTPServer(("127.0.0.1", 0), H)
     srv.timeout = timeout
+    timer = threading.Timer(timeout, srv.shutdown)
+    timer.daemon = True
 
     def run():
         try:
             srv.serve_forever()
         finally:
+            timer.cancel()
             srv.server_close()
 
     threading.Thread(target=run, daemon=True).start()
-    threading.Timer(timeout, srv.shutdown).start()
+    timer.start()
     return f"http://{host}:{srv.server_address[1]}/clover-signin"
+
+
+def _zoho_region_host(email: str, mx_hosts: Optional[list[str]] = None) -> str:
+    """Resolve Zoho regional root domain (zoho.com, zohocloud.ca, zoho.eu, zoho.in, zoho.com.au, zoho.jp, zoho.sa)."""
+    candidates = [email.rsplit("@", 1)[-1].lower()] if "@" in email else []
+    if mx_hosts:
+        candidates = [h.lower() for h in mx_hosts] + candidates
+    for cand in candidates:
+        for suffixes, region in _ZOHO_REGIONS:
+            if cand == region or cand.endswith(suffixes):
+                return region
+    return "zoho.com"
 
 
 # ---------------------------------------------------------------------------
 # App-password email
 # ---------------------------------------------------------------------------
-def email_setup(cid: str, email: str) -> dict:
+def email_setup(cid: str, email: str, mx_hosts: Optional[list[str]] = None) -> dict:
     """Servers auto-filled from the address, plus the page to get an app password."""
     c = _BY_ID[cid]
     if c.kind != "app_password":
@@ -532,10 +627,16 @@ def email_setup(cid: str, email: str) -> dict:
     imap = c.imap or {}
     domain = email.rsplit("@", 1)[-1].lower() if "@" in email else ""
     imap_srv, smtp_srv = imap.get("imap"), imap.get("smtp")
-    if not imap_srv and domain:
+    app_url = c.app_password_url
+    if cid == "zoho":
+        region = _zoho_region_host(email, mx_hosts)
+        imap_srv = (f"imap.{region}", 993)
+        smtp_srv = (f"smtp.{region}", 587)
+        app_url = f"https://accounts.{region}/home#security/app_password"
+    elif not imap_srv and domain:
         imap_srv, smtp_srv = (f"imap.{domain}", 993), (f"smtp.{domain}", 587)
     return {"id": cid, "email": email, "imap": imap_srv, "smtp": smtp_srv,
-            "app_password_url": c.app_password_url, "hint": c.app_password_hint}
+            "app_password_url": app_url, "hint": c.app_password_hint}
 
 
 def save_app_password(cid: str, email: str, password: str, check: Optional[Callable[[dict, str], None]] = None) -> dict:
@@ -565,20 +666,51 @@ def render_list(rows: Optional[list[dict]] = None) -> str:
     return "\n".join(lines)
 
 
+def _truncate_echo(raw: str, limit: int = 60) -> str:
+    s = " ".join((raw or "").split())
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _suggest_connector(query: str) -> Optional[Connector]:
+    q = " ".join((query or "").strip().lower().split())
+    if not q or len(q) > 40:
+        return None
+    lookup: dict[str, Connector] = {}
+    for c in CATALOG:
+        lookup[c.id] = c
+        lookup[c.name.lower()] = c
+        for al in c.aliases:
+            lookup[al.lower()] = c
+    matches = difflib.get_close_matches(q, list(lookup.keys()), n=1, cutoff=0.72)
+    return lookup[matches[0]] if matches else None
+
+
 def connect_reply(args: str, redirect_uri: Optional[str] = None) -> tuple[str, dict]:
     """Text + data for ``/connect [name | email]``."""
     arg = (args or "").strip()
     if not arg:
         return render_list(), {"connectors": list_connectors()}
+    if arg.lower() in {"email", "mail"}:
+        return (
+            "Type /connect gmail or /connect outlook, or type /connect followed by your email address.",
+            {},
+        )
+    mx_found: list[str] = []
     if "@" in arg:
+        if any(ch.isspace() for ch in arg):
+            return "Enter only a service name or email address. Don't share passwords in chat.", {}
         det = detect_provider(arg)
         cid = det["id"]
-        email = arg
+        if not cid:
+            return "That does not look like an email address. Try /connect you@example.com or /connect gmail.", {}
+        email = det["email"]
+        mx_found = det.get("mx") or []
     else:
-        c = find(arg)
+        c = find(arg) or _suggest_connector(arg)
         if not c:
-            names = ", ".join(x.name for x in CATALOG)
-            return f"I don't know \"{arg}\". I can connect: {names}.", {}
+            names = ", ".join(x.name for x in CATALOG if x.kind != "app_password")
+            shown = _truncate_echo(arg)
+            return f"I don't know \"{shown}\". I can connect: {names}.", {}
         cid, email = c.id, ""
     c = _BY_ID[cid]
     if c.kind == "oauth":
@@ -596,10 +728,16 @@ def connect_reply(args: str, redirect_uri: Optional[str] = None) -> tuple[str, d
     if c.kind == "mcp":
         return (f"To connect {c.name}, open Connections in the Clover app and tap Connect {c.name}. "
                 f"{where_stored(cid)}", {"id": cid, "kind": "mcp"})
-    setup = email_setup(cid, email) if email else email_setup(cid, f"x@{c.id}.com")
-    url = setup["app_password_url"]
-    body = (f"{c.name} uses an app password (a one-time password just for Clover).\n"
-            f"1. Open {url}\n2. {setup['hint']}\n3. Send it here as: /connect {c.id} you@example.com THE-PASSWORD\n"
-            f"{where_stored(cid)}") if url else (
-        f"{setup['hint']}\n{where_stored(cid)}")
+    setup = email_setup(cid, email, mx_found) if email else email_setup(cid, f"x@{c.id}.com")
+    if cid == "other-email" and email:
+        body = (
+            f"Clover couldn't detect Gmail or Outlook for {_truncate_echo(email)} automatically, and "
+            "direct app-password email isn't available yet. Don't share passwords in chat. "
+            "If this address uses Google Workspace or Microsoft 365, type /connect gmail or /connect outlook."
+        )
+    else:
+        body = (
+            f"{c.name} isn't available in Clover yet. Don't share passwords in chat. "
+            "Open Connections in Settings to see what's available."
+        )
     return body, {"id": cid, "kind": "app_password", "setup": setup}

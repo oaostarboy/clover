@@ -12409,7 +12409,11 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
         # Resolve aliases via central registry so adding an alias is a one-line
         # change in clover_cli/commands.py instead of touching every dispatch site.
         from clover_cli.commands import resolve_command as _resolve_cmd
-        _base_word = cmd_lower.split()[0].lstrip("/")
+        _tokens = cmd_lower.split()
+        _base_word = _tokens[0].lstrip("/") if _tokens else ""
+        if not _base_word:
+            _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
+            return True
         _cmd_def = _resolve_cmd(_base_word)
         canonical = _cmd_def.name if _cmd_def else _base_word
 
@@ -12709,10 +12713,22 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                 execute_command("egress", CommandContext(surface="cli")).text,
                 highlight=False, markup=False,
             )
+        elif canonical == "connect":
+            from clover_cli.slash_exec import CommandContext, execute_command
+
+            connect_args = cmd_original.strip().split(None, 1)[1] if len(cmd_original.strip().split(None, 1)) > 1 else ""
+            self._console_print(
+                execute_command("connect", CommandContext(surface="cli", args=connect_args)).text,
+                highlight=False, markup=False,
+            )
         elif canonical == "statusbar":
-            self._status_bar_visible = not self._status_bar_visible
-            state = "visible" if self._status_bar_visible else "hidden"
-            self._console_print(f"  Status bar {state}")
+            sb_parts = cmd_original.strip().split(None, 1)
+            if len(sb_parts) > 1:
+                self._console_print("  Usage: /statusbar")
+            else:
+                self._status_bar_visible = not self._status_bar_visible
+                state = "visible" if self._status_bar_visible else "hidden"
+                self._console_print(f"  Status bar {state}")
         elif canonical == "diff":
             self._handle_diff_command(cmd_original)
         elif canonical == "battery":
@@ -12720,13 +12736,21 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
         elif canonical == "timestamps":
             self._handle_timestamps_command(cmd_original)
         elif canonical == "verbose":
-            self._toggle_verbose()
+            vb_parts = cmd_original.strip().split(None, 1)
+            if len(vb_parts) > 1:
+                self._console_print("  Usage: /verbose")
+            else:
+                self._toggle_verbose()
         elif canonical == "focus":
             self._handle_focus_command(cmd_original)
         elif canonical == "footer":
             self._handle_footer_command(cmd_original)
         elif canonical == "fuckit":
-            self._toggle_yolo()
+            fi_parts = cmd_original.strip().split(None, 1)
+            if len(fi_parts) > 1:
+                self._console_print("  Usage: /fuckit (or /approvals)")
+            else:
+                self._toggle_yolo()
         elif canonical == "approvals":
             self._handle_approvals_command(cmd_original)
         elif canonical == "reasoning":
@@ -13100,6 +13124,9 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                 # that execution-time resolution agrees with tab-completion.
                 from clover_cli.commands import COMMANDS
                 typed_base = cmd_lower.split()[0]
+                if typed_base == "/":
+                    _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
+                    return True
                 all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
                 matches = [c for c in all_known if c.startswith(typed_base)]
                 if len(matches) > 1:
