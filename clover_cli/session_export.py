@@ -377,8 +377,9 @@ def normalize_save_format(fmt: Optional[str]) -> str:
         return "md"
     if token == "html":
         return "html"
+    shown = token if len(token) <= 60 else token[:60] + "…"
     raise ValueError(
-        f"Unknown format {token!r} — expected one of: json, md, html"
+        f"Unknown format {shown!r} — expected one of: json, md, html"
     )
 
 
@@ -396,7 +397,8 @@ def render_session_for_save(session: Dict[str, Any], fmt: str) -> str:
         from clover_cli.session_export_html import generate_html_export
 
         return generate_html_export(session)
-    raise ValueError(f"Unknown save format: {fmt!r}")
+    shown_fmt = fmt if len(fmt) <= 60 else fmt[:60] + "…"
+    raise ValueError(f"Unknown save format: {shown_fmt!r}")
 
 
 def default_save_filename(session_id: str, fmt: str) -> str:

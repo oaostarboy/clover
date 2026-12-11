@@ -2833,9 +2833,16 @@ def run_doctor(args):
                 end="",
                 flush=True,
             )
-        _audit_env = os.environ.copy()
-        _audit_env["NPM_CONFIG_UPDATE_NOTIFIER"] = "false"
-        _audit_env["NO_UPDATE_NOTIFIER"] = "1"
+        from tools.environments.local import build_subprocess_env
+
+        _audit_env = build_subprocess_env(
+            scrub_secrets=False,
+            inherit_profile_home=False,
+            extra={
+                "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+                "NO_UPDATE_NOTIFIER": "1",
+            },
+        )
         _printed_audit_progress = bool(npm_audit_targets)
         for npm_dir, label, audit_extra in npm_audit_targets:
             # For workspace-scoped audits run from PROJECT_ROOT the

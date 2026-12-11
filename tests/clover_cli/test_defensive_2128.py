@@ -153,6 +153,55 @@ def test_connect_typo_tolerance_and_echo_cap(tmp_path, monkeypatch):
     assert len(unknown) < 400
 
 
+def test_save_and_topic_echo_cap_5000_chars(tmp_path, monkeypatch):
+    """Finding #105: /save <5000 chars> and /topic <5000 chars> bound echoed input."""
+    from types import SimpleNamespace
+    import cli as cli_mod
+    from clover_cli.session_export import normalize_save_format
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("CLOVER_HOME", str(tmp_path))
+    huge = "z" * 5000
+
+    # 1. /save format validator (shared by CLI and Gateway)
+    with pytest.raises(ValueError) as exc_info:
+        normalize_save_format(huge)
+    err_msg = str(exc_info.value)
+    assert len(err_msg) < 200
+    assert ("z" * 60 + "…") in err_msg
+
+    # 2. CLI REPL /save <5000 chars> and /topic <5000 chars>
+    printed: list[str] = []
+    obj = object.__new__(cli_mod.CloverCLI)
+    obj.session_id = "test-session"
+    obj.config = {}
+    obj._console_print = lambda text, **kw: printed.append(str(text))
+    monkeypatch.setattr(cli_mod, "_cprint", lambda text, *a, **kw: printed.append(str(text)))
+    monkeypatch.setattr("builtins.print", lambda *a, **kw: printed.append(" ".join(str(x) for x in a)))
+
+    obj.process_command(f"/save {huge}")
+    assert all(len(ln) < 1000 for ln in printed)
+    assert any("Unknown format" in ln and "…" in ln for ln in printed)
+
+    printed.clear()
+    obj.process_command(f"/topic {huge}")
+    assert all(len(ln) < 200 for ln in printed)
+    assert any("Unknown command:" in ln and "…" in ln for ln in printed)
+
+    # 3. Telegram Gateway /topic <5000 chars> session restore lookup
+    class FakeSessionDB:
+        async def resolve_session_id(self, raw: str):
+            return None
+
+    runner = object.__new__(GatewayRunner)
+    runner._session_db = FakeSessionDB()
+    fake_event = SimpleNamespace(source=SimpleNamespace(user_id="1", chat_id="1", thread_id="2"))
+    reply = asyncio.run(runner._restore_telegram_topic_session(fake_event, huge))
+    assert reply.startswith("Session not found: ")
+    assert len(reply) < 120
+    assert reply.endswith("…")
+
+
 def test_signin_listener_hides_raw_http_400_and_escapes_html(tmp_path, monkeypatch):
     """Finding #44: token rejection shows plain words, not 'HTTP Error 400: Bad Request'."""
     monkeypatch.setenv("CLOVER_HOME", str(tmp_path))

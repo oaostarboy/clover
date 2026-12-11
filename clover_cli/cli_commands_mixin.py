@@ -1130,7 +1130,8 @@ class CLICommandsMixin:
 
         session_meta = self._session_db.get_session(target_id)
         if not session_meta:
-            _cprint(f"  Session not found: {target}")
+            shown_target = target if len(target) <= 60 else target[:60] + "…"
+            _cprint(f"  Session not found: {shown_target}")
             _cprint("  Use /sessions or `clover sessions list` to see available sessions.")
             return
 

@@ -13141,6 +13141,7 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                         shortest = [c for c in matches if len(c) == min_len]
                         if len(shortest) == 1:
                             matches = shortest
+                shown_cmd = cmd_lower if len(cmd_lower) <= 60 else cmd_lower[:60] + "…"
                 if len(matches) == 1:
                     # Expand the prefix to the full command name, preserving arguments.
                     # Guard against redispatching the same token to avoid infinite
@@ -13149,17 +13150,17 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                     full_name = matches[0]
                     if full_name == typed_base:
                         # Already an exact token — no expansion possible; fall through
-                        _cprint(f"\033[1;31mUnknown command: {cmd_lower}{_RST}")
+                        _cprint(f"\033[1;31mUnknown command: {shown_cmd}{_RST}")
                         _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
                     else:
                         remainder = cmd_original.strip()[len(typed_base):]
                         full_cmd = full_name + remainder
                         return self.process_command(full_cmd)
                 elif len(matches) > 1:
-                    _cprint(f"{_ACCENT}Ambiguous command: {cmd_lower}{_RST}")
+                    _cprint(f"{_ACCENT}Ambiguous command: {shown_cmd}{_RST}")
                     _cprint(f"{_DIM}Did you mean: {', '.join(sorted(matches))}?{_RST}")
                 else:
-                    _cprint(f"\033[1;31mUnknown command: {cmd_lower}{_RST}")
+                    _cprint(f"\033[1;31mUnknown command: {shown_cmd}{_RST}")
                     _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
         
         return True

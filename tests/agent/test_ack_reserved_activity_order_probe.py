@@ -99,6 +99,7 @@ def test_after_open_real_relay_positive_control():
 
 
 def test_reserved_before_acceptance_matches_identical_after_open(monkeypatch):
+    monkeypatch.setattr("tools.delegate_tool.time.time", lambda: 1_700_000_000.0)
     original = ac.on_child_event
     events = []
 
