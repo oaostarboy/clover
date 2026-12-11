@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.1.28 | Clover C2.1.28 | 2026-12-11
+
+- Send videos in chat up to 200 MB with a preview, progress bar and built-in player.
+- Click any file card in chat to open it directly in your computer's default app.
+- Connect missing accounts with one tap right from a charm's reply in chat.
+- Scanning the desktop QR code from iPhone works reliably again, even on sharp displays.
+- Smoother Windows background checks, clearer live step details, and ChatGPT sign-in fixes.
+
 ## 2.1.27 | Clover C2.1.27 | 2026-12-09
 
 - Connections has about 40 more services (Notion, Stripe, Linear, Sentry and more): one tap, their own sign-in, with real logos.
