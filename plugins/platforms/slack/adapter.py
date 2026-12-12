@@ -9806,6 +9806,15 @@ def interactive_setup() -> None:
             print_info("Home channel cleared.")
 
 
+def connect_flow(ctx=None):
+    """One-tap connect generator used by ``clover gateway connect slack``."""
+    try:
+        from .connect import connect_flow as _flow
+    except ImportError:  # loaded outside the package
+        from connect import connect_flow as _flow  # type: ignore
+    return _flow(ctx)
+
+
 def _apply_yaml_config(yaml_cfg: dict, slack_cfg: dict) -> dict | None:
     """Translate ``config.yaml`` ``slack:`` keys into ``SLACK_*`` env vars.
 
