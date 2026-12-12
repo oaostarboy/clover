@@ -1836,3 +1836,94 @@ class SignalAdapter(BasePlatformAdapter):
             "type": "dm",
             "chat_id": chat_id,
         }
+
+
+def connect_flow(ctx):
+    """Connect Signal by scanning a QR shown by Clover.
+
+    Runs ``signal-cli link -n Clover``, which prints an ``sgnl://linkdevice``
+    URI and then blocks until the phone approves the link. The URI is emitted
+    as a ``qr`` step. Pattern: bbernhard/signal-cli-rest-api ``/v1/qrcodelink``
+    (MIT) - run ``link``, take the URI from its output, wait for it to exit.
+    """
+    import queue
+    import re
+    import threading
+
+    timeout = float(ctx.extra.get("timeout", 180))
+    exe = ctx.extra.get("signal_cli") or shutil.which("signal-cli")
+    if not exe:
+        yield {"step": "error",
+               "text": "signal-cli is not installed. Install signal-cli, then try again."}
+        return
+    before = _signal_cli_accounts(exe)
+    try:
+        proc = subprocess.Popen(
+            [exe, "link", "-n", "Clover"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError as exc:
+        yield {"step": "error", "text": f"Could not start signal-cli: {exc}"}
+        return
+    q: "queue.Queue" = queue.Queue()
+
+    def _pump():
+        for ln in proc.stdout:
+            q.put(ln)
+        q.put(None)
+
+    threading.Thread(target=_pump, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    uri_seen = False
+    tail: List[str] = []
+    yield {"step": "waiting", "text": "Starting Signal..."}
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                yield {"step": "error", "text": "Signal was not linked in time. Try again."}
+                return
+            try:
+                ln = q.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                continue
+            if ln is None:
+                break
+            m = re.search(r"(sgnl://linkdevice\?\S+)", ln)
+            if m and not uri_seen:
+                uri_seen = True
+                yield {"step": "qr", "data": m.group(1),
+                       "hint": "Open Signal > Settings > Linked devices > Link new device"}
+            else:
+                tail.append(ln.strip())
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+    if rc != 0 or not uri_seen:
+        why = next((t for t in reversed(tail) if t), "")
+        yield {"step": "error", "text": "Signal linking failed" + (f": {why}" if why else ".")}
+        return
+    accounts = _signal_cli_accounts(exe)
+    new = [a for a in accounts if a not in before] or accounts
+    if not new:
+        yield {"step": "error", "text": "Signal linked, but the number could not be read."}
+        return
+    number = new[-1]
+    ctx.save_env("SIGNAL_ACCOUNT", number)
+    from clover_cli.config import get_env_value
+    if not get_env_value("SIGNAL_HTTP_URL"):
+        ctx.save_env("SIGNAL_HTTP_URL", "http://127.0.0.1:8080")
+    yield {"step": "done", "account": number}
+
+
+def _signal_cli_accounts(exe: str) -> List[str]:
+    """Numbers registered in signal-cli (``listAccounts`` prints ``Number: +1...``)."""
+    import re
+    try:
+        out = subprocess.run([exe, "listAccounts"], capture_output=True, text=True,
+                             timeout=30, stdin=subprocess.DEVNULL).stdout
+    except Exception:
+        return []
+    return re.findall(r"(\+\d{6,})", out)

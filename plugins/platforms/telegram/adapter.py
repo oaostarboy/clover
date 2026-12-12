@@ -11999,12 +11999,19 @@ async def _standalone_send(
     )
 
 
+def connect_flow(ctx=None):
+    from plugins.platforms.telegram.connect import connect_flow as _flow
+    return _flow(ctx)
+
+
 def interactive_setup() -> None:
     """Configure Telegram bot credentials and allowlist.
 
-    Delegates to the existing CLI setup helpers (managed-bot QR onboarding,
-    token validation, allowlist capture) via lazy import so the full wizard
-    behavior is preserved without duplicating ~150 lines. Replaces the
+    Delegates to the existing CLI setup helpers (BotFather instructions,
+    pasted-token validation, allowlist capture) via lazy import so the full
+    wizard behavior is preserved without duplicating ~150 lines. The one-tap
+    flow used by ``clover gateway connect telegram`` is ``connect_flow`` in
+    plugins/platforms/telegram/connect.py. Replaces the
     _PLATFORMS["telegram"] static dict dispatch in clover_cli/gateway.py.
     """
     from clover_cli import setup as _setup_mod
