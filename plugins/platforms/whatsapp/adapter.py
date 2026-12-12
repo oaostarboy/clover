@@ -1807,6 +1807,137 @@ async def _standalone_send(
         return {"error": f"WhatsApp send failed: {e}"}
 
 
+def _pairing_argv(session_dir):
+    """Command that runs the bridge in JSON pairing mode (QR events on stdout)."""
+    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
+    from clover_constants import find_node_executable
+
+    bridge_dir = resolve_whatsapp_bridge_dir()
+    script = bridge_dir / "bridge.js"
+    node = find_node_executable("node")
+    if not script.exists():
+        raise RuntimeError("The WhatsApp bridge files are missing. Update Clover and try again.")
+    if not node:
+        raise RuntimeError("Node.js is not installed, and WhatsApp needs it.")
+    if not (bridge_dir / "node_modules").exists():
+        import subprocess as _sp
+        npm = find_node_executable("npm") or "npm"
+        r = _sp.run([npm, "install", "--silent"], cwd=str(bridge_dir),
+                    capture_output=True, text=True, timeout=300, stdin=_sp.DEVNULL)
+        if r.returncode != 0:
+            raise RuntimeError("Could not install the WhatsApp bridge files.")
+    return [node, str(script), "--pair-only", "--pair-json", "--session", str(session_dir)], str(bridge_dir)
+
+
+def connect_flow(ctx):
+    """Connect WhatsApp by scanning a QR shown by Clover.
+
+    Runs the Baileys bridge in ``--pair-json`` mode and relays each ``qr``
+    event (Baileys issues a fresh QR about every 20 s) as a ``qr`` step, then
+    reports ``done`` once the bridge says the connection is open.
+    Pattern: Baileys ``connection.update`` ``qr`` handling (WhiskeySockets/Baileys,
+    MIT), surfaced as a streamed event feed like Evolution API's QR endpoint
+    (Apache-2.0) rather than printed to a terminal.
+    """
+    import json as _json
+    import queue
+    import subprocess
+    import threading
+    import time
+
+    timeout = float(ctx.extra.get("timeout", 180))
+    session_dir = ctx.home / "whatsapp" / "session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        argv, cwd = _pairing_argv(session_dir)
+    except Exception as exc:
+        yield {"step": "error", "text": str(exc)}
+        return
+
+    env = os.environ.copy()
+    env["WHATSAPP_DM_POLICY"] = "pairing"
+    env.setdefault("WHATSAPP_MODE", "self-chat")
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError as exc:
+        yield {"step": "error", "text": f"Could not start the WhatsApp bridge: {exc}"}
+        return
+
+    lines: "queue.Queue" = queue.Queue()
+
+    def _pump():
+        for ln in proc.stdout:
+            lines.put(ln)
+        lines.put(None)
+
+    threading.Thread(target=_pump, daemon=True).start()
+    hint = "Open WhatsApp > Linked devices > Link a device"
+    deadline = time.monotonic() + timeout
+    last_qr = None
+    yield {"step": "waiting", "text": "Starting WhatsApp..."}
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                yield {"step": "error", "text": "WhatsApp was not linked in time. Try again."}
+                return
+            try:
+                raw = lines.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                continue
+            if raw is None:
+                if (session_dir / "creds.json").exists() and proc.wait() == 0:
+                    break
+                yield {"step": "error", "text": "The WhatsApp bridge stopped before linking finished."}
+                return
+            try:
+                ev = _json.loads(raw)
+            except ValueError:
+                continue
+            kind = ev.get("event")
+            if kind == "qr" and ev.get("qr") and ev["qr"] != last_qr:
+                last_qr = ev["qr"]
+                yield {"step": "qr", "data": last_qr, "hint": hint}
+            elif kind == "connected":
+                user = ev.get("user") or {}
+                account = _phone_from_jid(user.get("id")) or user.get("name") or "WhatsApp"
+                _finish_whatsapp_connect(ctx)
+                yield {"step": "done", "account": account}
+                return
+            elif kind == "error":
+                if ev.get("error") == "logged_out":
+                    msg = "WhatsApp logged this device out. Try linking again."
+                else:
+                    msg = "WhatsApp linking failed: " + str(ev.get("error") or "unknown error")
+                yield {"step": "error", "text": msg}
+                return
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+    _finish_whatsapp_connect(ctx)
+    yield {"step": "done", "account": "WhatsApp"}
+
+
+def _phone_from_jid(value) -> str:
+    import re as _re
+    raw = str(value or "").split("@", 1)[0].split(":", 1)[0]
+    digits = _re.sub(r"\D+", "", raw)
+    return f"+{digits}" if digits else ""
+
+
+def _finish_whatsapp_connect(ctx) -> None:
+    # Same setting the setup wizard writes after a successful pairing.
+    ctx.save_env("WHATSAPP_ENABLED", "true")
+
+
 def interactive_setup() -> None:
     """Guide the user through WhatsApp setup.
 

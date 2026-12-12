@@ -8638,6 +8638,10 @@ def _gateway_command_inner(args):
         run_gateway(verbose, quiet=quiet, replace=replace, force=force)
         return
 
+    if subcmd == "connect":
+        from clover_cli.gateway_connect import cmd_gateway_connect
+        sys.exit(cmd_gateway_connect(args))
+
     if subcmd == "setup":
         gateway_setup()
         return
