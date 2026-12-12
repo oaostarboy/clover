@@ -257,6 +257,11 @@ LAZY_DEPS: dict[str, tuple[str, ...]] = {
     # as the `teams` extra in pyproject for packagers / explicit installs.
     "platform.teams": ("microsoft-teams-apps==2.0.13.4", "aiohttp==3.14.5"),  # aiohttp 3.14.5: prior CVEs + GHSA-cq5v-8q36-5273/GHSA-mfx4-hv73-q22v/GHSA-mq44-7p77-q5h7
 
+    # Teams over Microsoft Graph (one-tap user sign-in): Microsoft's own MSAL
+    # only. Far lighter than `platform.teams` (no bot framework). msal is
+    # already pinned in uv.lock via microsoft-teams-apps.
+    "platform.teams_graph": ("msal==1.36.0",),
+
     # ─── Terminal backends ─────────────────────────────────────────────────
     "terminal.modal": ("modal==1.3.4",),
     "terminal.daytona": ("daytona==0.155.0",),
