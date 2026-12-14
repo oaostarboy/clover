@@ -15,6 +15,12 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.0 | Claude Code 2.2.0 Beta | 2026-12-14
+
+- BETA: this engine release lines up with the 2.2.0 Beta desktop and iPhone apps.
+- Includes everything from 2.1.28: videos in chat, open file cards, one-tap account connect.
+- Report anything odd from the 2.2.0 Beta apps so it can be fixed before the full release.
+
 ## 2.1.28 | Clover C2.1.28 | 2026-12-11
 
 - Send videos in chat up to 200 MB with a preview, progress bar and built-in player.
