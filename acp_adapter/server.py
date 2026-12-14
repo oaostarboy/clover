@@ -1219,13 +1219,27 @@ class CloverACPAgent(acp.Agent):
             )
             return
 
+        # Remember the client's servers: a model switch rebuilds the agent from
+        # config alone (``_make_agent``), and must put them back.
+        names = list(getattr(state, "acp_mcp_server_names", None) or [])
+        for server in mcp_servers:
+            if server.name not in names:
+                names.append(server.name)
+        state.acp_mcp_server_names = names
+        self._apply_session_mcp_toolsets(state, reason="ACP MCP registration")
+
+    def _apply_session_mcp_toolsets(self, state: SessionState, *, reason: str) -> None:
+        """Enable the session's ACP-provided MCP toolsets on its current agent."""
+        names = list(getattr(state, "acp_mcp_server_names", None) or [])
+        if not names:
+            return
         try:
             from model_tools import get_tool_definitions
             from agent.memory_manager import inject_memory_provider_tools
 
             enabled_toolsets = _expand_acp_enabled_toolsets(
                 getattr(state.agent, "enabled_toolsets", None) or ["clover-acp"],
-                mcp_server_names=[server.name for server in mcp_servers],
+                mcp_server_names=names,
             )
             state.agent.enabled_toolsets = enabled_toolsets
             disabled_toolsets = getattr(state.agent, "disabled_toolsets", None)
@@ -1242,14 +1256,16 @@ class CloverACPAgent(acp.Agent):
             if callable(invalidate):
                 invalidate()
             logger.info(
-                "Session %s: refreshed tool surface after ACP MCP registration (%d tools)",
+                "Session %s: refreshed tool surface after %s (%d tools)",
                 state.session_id,
+                reason,
                 len(state.agent.tools or []),
             )
         except Exception:
             logger.warning(
-                "Session %s: failed to refresh tool surface after ACP MCP registration",
+                "Session %s: failed to refresh tool surface after %s",
                 state.session_id,
+                reason,
                 exc_info=True,
             )
 
@@ -2513,6 +2529,7 @@ class CloverACPAgent(acp.Agent):
             model=new_model,
             requested_provider=target_provider,
         )
+        self._apply_session_mcp_toolsets(state, reason="model switch")
         self.session_manager.save_session(state.session_id)
         provider_label = getattr(state.agent, "provider", None) or target_provider or current_provider
         logger.info("Session %s: model switched to %s", state.session_id, new_model)
@@ -3080,6 +3097,7 @@ class CloverACPAgent(acp.Agent):
                 base_url=current_base_url,
                 api_mode=current_api_mode,
             )
+            self._apply_session_mcp_toolsets(state, reason="model switch")
             self.session_manager.save_session(session_id)
             logger.info(
                 "Session %s: model switched to %s via provider %s",

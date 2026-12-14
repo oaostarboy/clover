@@ -726,3 +726,35 @@ class TestRegisterSessionMcpServers:
         with patch("tools.mcp_tool.register_mcp_servers", side_effect=RuntimeError("boom")):
             # Should not raise
             await agent._register_session_mcp_servers(state, [server])
+
+    @pytest.mark.asyncio
+    async def test_model_switch_keeps_client_mcp_servers(self, agent, mock_manager):
+        """A model switch rebuilds the agent from config; the client's servers stay.
+
+        The host sends ``session/set_model`` right after ``session/new``; losing the
+        session's ACP servers there left a Clover charm without its chat tools.
+        """
+        from acp.schema import McpServerStdio
+
+        state = mock_manager.create_session(cwd="/tmp")
+        state.agent.enabled_toolsets = ["clover-acp"]
+        state.agent.disabled_toolsets = None
+        server = McpServerStdio(name="chat", command="/bin/test", args=[], env=[])
+
+        with patch("tools.mcp_tool.register_mcp_servers", return_value=[]), \
+             patch("model_tools.get_tool_definitions", return_value=[]):
+            await agent._register_session_mcp_servers(state, [server])
+
+        rebuilt = MagicMock(name="RebuiltAgent")
+        rebuilt.enabled_toolsets = ["clover-acp"]
+        rebuilt.disabled_toolsets = None
+        rebuilt.provider = "anthropic"
+        chat_tools = [{"function": {"name": "mcp__chat__send_file"}}]
+        with patch.object(mock_manager, "_make_agent", return_value=rebuilt), \
+             patch.object(agent, "_resolve_model_selection", return_value=("anthropic", "m2")), \
+             patch("model_tools.get_tool_definitions", return_value=chat_tools):
+            await agent.set_session_model("m2", state.session_id)
+
+        assert state.agent is rebuilt
+        assert rebuilt.enabled_toolsets == ["clover-acp", "mcp-chat"]
+        assert "mcp__chat__send_file" in rebuilt.valid_tool_names
