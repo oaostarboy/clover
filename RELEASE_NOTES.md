@@ -15,6 +15,13 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.0 | Clover C2.2.0 Beta | 2026-12-14
+
+- BETA: lines up with the Clover 2.2.0 Beta desktop and iPhone apps, which show a BETA label until the official launch.
+- Phones can now reach your computer from anywhere through an end-to-end encrypted mailbox: scan the QR code once, no account or Tailscale needed. On by default; "Reach from anywhere" turns it off.
+- Computer app: much lighter on CPU and memory, no background-job pile-up when chat lists open, and a 15-second grace before restarting a busy background service.
+- Includes everything from 2.1.28.
+
 ## 2.1.28 | Clover C2.1.28 | 2026-12-11
 
 - Send videos in chat up to 200 MB with a preview, progress bar and built-in player.
