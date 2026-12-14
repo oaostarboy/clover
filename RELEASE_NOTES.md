@@ -15,11 +15,12 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
-## 2.2.0 | Claude Code 2.2.0 Beta | 2026-12-14
+## 2.2.0 | Clover C2.2.0 Beta | 2026-12-14
 
-- BETA: this engine release lines up with the 2.2.0 Beta desktop and iPhone apps.
-- Includes everything from 2.1.28: videos in chat, open file cards, one-tap account connect.
-- Report anything odd from the 2.2.0 Beta apps so it can be fixed before the full release.
+- BETA: lines up with the Clover 2.2.0 Beta desktop and iPhone apps, which show a BETA label until the official launch.
+- Phones can now reach your computer from anywhere through an end-to-end encrypted mailbox: scan the QR code once, no account or Tailscale needed. On by default; "Reach from anywhere" turns it off.
+- Computer app: much lighter on CPU and memory, no background-job pile-up when chat lists open, and a 15-second grace before restarting a busy background service.
+- Includes everything from 2.1.28.
 
 ## 2.1.28 | Clover C2.1.28 | 2026-12-11
 
