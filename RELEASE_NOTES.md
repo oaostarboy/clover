@@ -15,6 +15,11 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.3 | Clover C2.2.3 Beta | 2026-12-15
+
+- Helper cards in group chats and active turns now close right when helpers finish, and clear on startup.
+- Charms can now send pictures and files into group chats, and you can open them there on phone and desktop.
+
 ## 2.2.2 | Clover C2.2.2 Beta | 2026-12-14
 
 - New Linux desktop installs can save logins without a desktop keyring. If Clover cannot open existing logins, it keeps them intact and shows recovery options.
