@@ -15,6 +15,10 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.2 | Clover C2.2.2 Beta | 2026-12-14
+
+- New Linux desktop installs can save logins without a desktop keyring. If Clover cannot open existing logins, it keeps them intact and shows recovery options.
+
 ## 2.2.1 | Clover C2.2.1 Beta | 2026-12-14
 
 - BETA fix: a Clover charm can send files again in its own chat. Choosing a model no longer drops its chat tools (send file, memory, team).
