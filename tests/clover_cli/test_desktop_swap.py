@@ -286,6 +286,25 @@ def test_fresh_install_launches_and_writes_receipt(env):
     assert receipt["removed"] == []
 
 
+def test_not_enough_disk_space_keeps_old_and_says_how_much(env, monkeypatch):
+    rel_dir, nm, entry, old_data = _old_linux_app(env)
+    real = ds.shutil.disk_usage
+    monkeypatch.setattr(ds.shutil, "disk_usage",
+                        lambda p: real(p)._replace(free=50 * 1024 * 1024))
+    r = ds.swap_desktop(env.ctx())
+    assert r.status == "kept_old" and "MB more free disk space" in r.message, r.message
+    assert rel_dir.exists() and entry.exists()  # old app untouched
+    assert not _new_root(env).exists()
+    assert not list(_new_root(env).parent.glob(".clover-desktop-*")) if _new_root(env).parent.exists() else True
+
+
+def test_space_check_never_blocks_when_unmeasurable(monkeypatch, tmp_path):
+    def boom(p):
+        raise OSError("no statvfs")
+    monkeypatch.setattr(ds.shutil, "disk_usage", boom)
+    assert ds._space_short_mb(tmp_path, {"size": 10}) == 0
+
+
 def test_upgrade_removes_old_app_only_after_confirm(env):
     rel_dir, nm, entry, old_data = _old_linux_app(env)
     r = ds.swap_desktop(env.ctx())

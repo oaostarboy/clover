@@ -73,7 +73,25 @@ MSG_START = "Your desktop app stays as it is: the new one did not start, so noth
 MSG_START_LEFTOVERS = ("Your desktop app stays as it is: the new one did not start, but its files could not "
                        "all be removed. Delete {paths} by hand.")
 MSG_NO_DISPLAY = "Your desktop app stays as it is: open your desktop session and run /update again."
+MSG_NO_SPACE = ("Your desktop app stays as it is: this computer needs about {mb} MB more free disk space "
+                "for the new one. Free some space, then send /update again.")
 MSG_DONE = "The new Clover desktop app is installed and open."
+
+# The download and its unpacked copy sit on the install disk together (the old app is moved,
+# not copied); unpacked is ~2.6x the package (2.2.3: 142 MB tar.gz -> 363 MB), plus headroom.
+SPACE_HEADROOM_MB = 300
+
+
+def _space_short_mb(work: Path, entry: dict) -> int:
+    """MB still missing on the install disk for this package, or 0 when it fits (or can't be measured)."""
+    try:
+        free = shutil.disk_usage(str(work)).free
+        size = int(entry.get("size") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
+    unpacked = int(entry.get("unpackedSize") or size * 3)
+    need = size + unpacked + SPACE_HEADROOM_MB * 1024 * 1024
+    return 0 if free >= need else -(-(need - free) // (1024 * 1024))
 MSG_UP_TO_DATE = "The Clover desktop app is up to date."
 
 
@@ -1345,6 +1363,9 @@ def swap_desktop(ctx: SwapContext) -> SwapResult:
 
     work = root.parent
     work.mkdir(parents=True, exist_ok=True)
+    short = _space_short_mb(work, entry)
+    if short:
+        return SwapResult("kept_old", MSG_NO_SPACE.format(mb=short), "not enough disk space")
     tmp = Path(tempfile.mkdtemp(prefix=".clover-desktop-", dir=work))
     try:
         archive = tmp / entry["name"]

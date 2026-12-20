@@ -15,6 +15,12 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.4 | Clover C2.2.4 Beta | 2026-12-20
+
+- New look for the desktop app on wider windows: a cleaner sidebar, chat and settings. The phone-sized window and the iPhone app stay the same.
+- Pictures and files you add in the desktop chat bar send like before, and helper cards show each helper's steps, timer and what it found.
+- The update now checks for free disk space first and tells you how much to free, instead of failing halfway.
+
 ## 2.2.3 | Clover C2.2.3 Beta | 2026-12-15
 
 - Helper cards in group chats and active turns now close right when helpers finish, and clear on startup.
