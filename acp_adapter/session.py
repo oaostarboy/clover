@@ -137,6 +137,21 @@ def _register_task_cwd(task_id: str, cwd: str) -> None:
         logger.debug("Failed to register ACP task cwd override", exc_info=True)
 
 
+ROOM_MODE_ENV = "CLOVER_ACP_ROOM"
+ROOM_TOOLSET = "clover-room"
+
+
+def acp_room_mode() -> bool:
+    """True when the host launched this ACP agent as a confined Collab room charm.
+
+    The host sets ``CLOVER_ACP_ROOM=1`` on the spawned process.  In room mode
+    the agent gets only the session's ACP-provided MCP servers (the room's
+    ``collab`` server): no built-in tools, no user MCP servers, no memory,
+    skills, persona or project context files.
+    """
+    return os.environ.get(ROOM_MODE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _expand_acp_enabled_toolsets(
     toolsets: List[str] | None = None,
     mcp_server_names: List[str] | None = None,
@@ -632,17 +647,33 @@ class SessionManager:
             if not isinstance(cfg, dict) or cfg.get("enabled", True) is not False
         ]
 
-        kwargs = {
-            "platform": "acp",
-            "enabled_toolsets": _expand_acp_enabled_toolsets(
+        room_mode = acp_room_mode()
+        if room_mode:
+            # Locked room mode: nothing but the room's own MCP tools, which
+            # _apply_session_mcp_toolsets adds once the session's servers land.
+            enabled_toolsets = [ROOM_TOOLSET]
+        else:
+            enabled_toolsets = _expand_acp_enabled_toolsets(
                 ["clover-acp"],
                 mcp_server_names=configured_mcp_servers,
-            ),
+            )
+
+        kwargs = {
+            "platform": "acp",
+            "enabled_toolsets": enabled_toolsets,
             "quiet_mode": True,
             "session_id": session_id,
             "session_db": self._get_db(),
             "model": model or default_model,
         }
+        if room_mode:
+            kwargs.update(
+                {
+                    "skip_context_files": True,
+                    "load_soul_identity": False,
+                    "skip_memory": True,
+                }
+            )
 
         try:
             runtime = resolve_runtime_provider(requested=requested_provider or config_provider)

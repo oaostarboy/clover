@@ -1238,8 +1238,13 @@ class CloverACPAgent(acp.Agent):
             from model_tools import get_tool_definitions
             from agent.memory_manager import inject_memory_provider_tools
 
+            from acp_adapter.session import ROOM_TOOLSET, acp_room_mode
+
+            base_toolsets = getattr(state.agent, "enabled_toolsets", None) or (
+                [ROOM_TOOLSET] if acp_room_mode() else ["clover-acp"]
+            )
             enabled_toolsets = _expand_acp_enabled_toolsets(
-                getattr(state.agent, "enabled_toolsets", None) or ["clover-acp"],
+                base_toolsets,
                 mcp_server_names=names,
             )
             state.agent.enabled_toolsets = enabled_toolsets
