@@ -86,3 +86,21 @@ def test_room_tool_surface_is_collab_only(patched):
                 registry.deregister(n)
             except Exception:
                 pass
+
+
+@pytest.mark.asyncio
+async def test_room_mode_names_its_folder_in_initialize(monkeypatch, tmp_path):
+    """The host runs a room charm only when the engine confirms room mode by naming its folder."""
+    from acp_adapter.server import CloverACPAgent
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOVER_ACP_ROOM", "1")
+    agent = CloverACPAgent.__new__(CloverACPAgent)
+    agent._helper_jobs = False
+    resp = await CloverACPAgent.initialize(agent, protocol_version=1)
+    assert resp.agent_capabilities.field_meta == {"clover": {"room": str(tmp_path)}}
+
+    monkeypatch.delenv("CLOVER_ACP_ROOM")
+    resp = await CloverACPAgent.initialize(agent, protocol_version=1)
+    meta = resp.agent_capabilities.field_meta or {}
+    assert "room" not in meta.get("clover", {})

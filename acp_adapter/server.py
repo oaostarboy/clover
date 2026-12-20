@@ -1398,11 +1398,21 @@ class CloverACPAgent(acp.Agent):
         if self._helper_jobs:
             self._start_completion_watcher()
 
+        from acp_adapter.session import acp_room_mode
+
+        clover_meta: dict = {}
+        if self._helper_jobs:
+            clover_meta["helperJobs"] = 1
+        if acp_room_mode():
+            # Confirms room mode to the host: it refuses a room charm whose
+            # agent doesn't name the one folder it is locked to.
+            clover_meta["room"] = os.getcwd()
+
         return InitializeResponse(
             protocol_version=acp.PROTOCOL_VERSION,
             agent_info=Implementation(name="clover-c1", version=CLOVER_VERSION),
             agent_capabilities=AgentCapabilities(
-                field_meta={"clover": {"helperJobs": 1, "stopHelper": 1}} if self._helper_jobs else None,
+                field_meta={"clover": clover_meta} if clover_meta else None,
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
