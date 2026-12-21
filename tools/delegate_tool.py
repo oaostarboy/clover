@@ -1646,6 +1646,17 @@ def _emit_parent_console(parent_agent, line: str) -> None:
     print(line)
 
 
+_TODO_STATUSES = ("pending", "in_progress", "completed", "cancelled")
+
+
+def _todo_status(status: Any) -> str:
+    """A todo status the host understands: pending|in_progress|completed|cancelled."""
+    s = str(status or "").strip().lower()
+    if s == "canceled":
+        return "cancelled"
+    return s if s in _TODO_STATUSES else "pending"
+
+
 def _build_child_progress_callback(
     task_index: int,
     goal: str,
@@ -1689,6 +1700,9 @@ def _build_child_progress_callback(
     _batch: List[str] = []
     _tool_count = [0]  # per-subagent running counter (list for closure mutation)
     _child_started_at = time.time()
+    _TODO_MIN_INTERVAL = 1.0
+    _todo_sent_at = [float("-inf")]
+    _todo_pending: List[Any] = [None]
 
     def _identity_kwargs() -> Dict[str, Any]:
         kw: Dict[str, Any] = {
@@ -1728,6 +1742,8 @@ def _build_child_progress_callback(
         event_type: str, tool_name: str = None, preview: str = None, args=None, **kwargs
     ):
         payload = _identity_kwargs()
+        if event_type == "subagent.start" and session_ref and session_ref.get("steps"):
+            payload["steps"] = list(session_ref["steps"])
         payload.update(kwargs)  # caller overrides (e.g. status, duration_seconds)
         if event_type in ("subagent.todo", "subagent.complete", "subagent.start",
                           "subagent.tool", "subagent.tool_done"):
@@ -1741,10 +1757,26 @@ def _build_child_progress_callback(
                                               "preview": preview, "args": args})
             except Exception as e:
                 logger.debug("ack checklist update failed: %s", e)
-        # ``subagent.todo`` feeds the ack checklist in-process only: the roster
-        # card and the TUI have no use for it, so it is not forwarded.
-        if not parent_cb or event_type == "subagent.todo":
+        if not parent_cb:
             return
+        # ``subagent.todo`` also reaches the host's jobs card (ACP helper
+        # meta), throttled to one per second per helper. A list held back by
+        # the throttle rides on this helper's next relayed event, so the
+        # card never ends on a stale checklist.
+        if event_type == "subagent.todo":
+            now = time.monotonic()
+            if now - _todo_sent_at[0] < _TODO_MIN_INTERVAL:
+                _todo_pending[0] = payload.get("todos")
+                return
+            _todo_sent_at[0] = now
+            _todo_pending[0] = None
+        elif _todo_pending[0] is not None and "todos" not in payload and (
+            event_type == "subagent.complete"
+            or time.monotonic() - _todo_sent_at[0] >= _TODO_MIN_INTERVAL
+        ):
+            payload["todos"] = _todo_pending[0]
+            _todo_pending[0] = None
+            _todo_sent_at[0] = time.monotonic()
         try:
             parent_cb(event_type, tool_name, preview, args, **payload)
         except Exception as e:
@@ -1847,7 +1879,7 @@ def _build_child_progress_callback(
                     _todos = todos_from_result(kwargs.get("result"))
                     if _todos is not None:
                         _relay("subagent.todo", todos=[
-                            {"id": t.get("id"), "status": t.get("status"), "content": t.get("content")}
+                            {"id": t.get("id"), "status": _todo_status(t.get("status")), "content": t.get("content")}
                             for t in _todos[:100]
                         ])
                 except Exception as e:
@@ -5266,6 +5298,10 @@ def delegate_task(
                 from agent.delegation_activity import derive_task_title
 
                 _identity_ref["title"] = derive_task_title(t.get("goal"), t.get("title"), short=True)
+                # The planned steps the user watches tick off (host: helper plan).
+                _planned = [str(s).strip() for s in (t.get("steps") or []) if str(s or "").strip()]
+                if _planned:
+                    _identity_ref["steps"] = _planned[:12]
                 if live_deleg_id:
                     _identity_ref["delegation_id"] = live_deleg_id
     except Exception as exc:
