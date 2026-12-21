@@ -15,6 +15,13 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.6 | Clover C2.2.6 | 2026-12-21
+
+- Group chats: a charm you @-mention no longer gets skipped when a conversation runs long.
+- Group chats: a message you send while a charm is busy is no longer missed.
+- The multiple-choice buttons in a chat can be clicked on the desktop again.
+- A scheduled routine whose helper is slow to start now stops at its time limit.
+
 ## 2.2.5 | Clover C2.2.5 | 2026-12-20
 
 - Group chats are cleaner: one message per charm, with names instead of codes and no empty lines.
