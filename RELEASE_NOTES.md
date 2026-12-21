@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.2.5 | Clover C2.2.5 | 2026-12-20
+
+- Group chats are cleaner: one message per charm, with names instead of codes and no empty lines.
+- You see every charm typing in a group, and they now work at the same time.
+- Group settings and the buttons in Settings now save and work as expected.
+- Videos sent from an iPhone now play in the desktop app.
+- The chat now scrolls to the bottom after you send, and the New charm list starts collapsed.
+
 ## 2.2.4 | Clover C2.2.4 Beta | 2026-12-20
 
 - New look for the desktop app on wider windows: a cleaner sidebar, chat and settings. The phone-sized window and the iPhone app stay the same.
