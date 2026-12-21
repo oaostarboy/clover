@@ -73,6 +73,7 @@ from acp_adapter.events import (
 )
 from acp_adapter.permissions import make_approval_callback
 from acp_adapter.provenance import session_provenance_meta
+from acp_adapter.stop_helper import STOP_HELPER_METHOD, stop_helper
 from acp_adapter.session import SessionManager, SessionState, _expand_acp_enabled_toolsets
 from acp_adapter.tools import build_tool_complete, build_tool_start
 from agent.context_compressor import (
@@ -1396,7 +1397,7 @@ class CloverACPAgent(acp.Agent):
             protocol_version=acp.PROTOCOL_VERSION,
             agent_info=Implementation(name="clover-c1", version=CLOVER_VERSION),
             agent_capabilities=AgentCapabilities(
-                field_meta={"clover": {"helperJobs": 1}} if self._helper_jobs else None,
+                field_meta={"clover": {"helperJobs": 1, "stopHelper": 1}} if self._helper_jobs else None,
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
@@ -1436,6 +1437,17 @@ class CloverACPAgent(acp.Agent):
         except RuntimeError:
             return
         self._completion_watcher = loop.create_task(run_watcher(self._completion_broker, _send))
+
+    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Extension requests; ``clover/stop_helper`` arrives as ``_clover/stop_helper``."""
+        if method != STOP_HELPER_METHOD:
+            raise acp.RequestError.method_not_found(f"_{method}")
+        session_id, subagent_id = params.get("sessionId"), params.get("subagentId")
+        state = self.session_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+        if state is None or not isinstance(subagent_id, str) or not subagent_id:
+            return {"stopped": False}
+        # Revoking the helper's follow-through writes to the database: off the loop.
+        return {"stopped": await asyncio.to_thread(stop_helper, subagent_id, state.agent)}
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> AuthenticateResponse | None:
         # Only accept authenticate() calls whose method_id matches the
