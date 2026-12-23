@@ -1816,7 +1816,7 @@ class CloverACPAgent(acp.Agent):
         )
 
     def _session_not_loadable_error(self, session_id: str) -> acp.RequestError:
-        """Build a JSON-RPC error when a session is missing or non-ACP."""
+        """Build a JSON-RPC error when a session is missing, non-ACP, or failed to start."""
         db = self.session_manager._get_db()
         source = None
         if db is not None:
@@ -1830,6 +1830,19 @@ class CloverACPAgent(acp.Agent):
             return acp.RequestError(
                 -32002,
                 f"Session '{session_id}' ({source}) cannot be resumed in ACP.",
+                {"sessionId": session_id, "source": source},
+            )
+        if source == "acp":
+            get_err = getattr(self.session_manager, "get_restore_error", None)
+            detail = get_err(session_id) if callable(get_err) else None
+            msg = (
+                f"Session '{session_id}' failed to start agent: {detail}"
+                if detail
+                else f"Session '{session_id}' failed to start agent."
+            )
+            return acp.RequestError(
+                -32603,
+                msg,
                 {"sessionId": session_id, "source": source},
             )
         return acp.RequestError.resource_not_found(session_id)
@@ -3092,22 +3105,31 @@ class CloverACPAgent(acp.Agent):
                 p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
             )
         removed = len(state.history) - cut
+        prev_history = list(state.history)
         del state.history[cut:]
+        db_error: Optional[str] = None
         db = self.session_manager._get_db()
         if db is not None:
             try:
                 db.replace_messages(
                     state.session_id, state.history, active_only=True, archive_dropped=True
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning("ACP rewind persist failed for %s", state.session_id, exc_info=True)
-        return {"turns": n, "count": removed, "text": str(content)}
+                state.history[:] = prev_history
+                db_error = str(exc)
+        out: dict[str, Any] = {"turns": n, "count": removed, "text": str(content)}
+        if db_error is not None:
+            out["db_error"] = db_error
+        return out
 
     def _take_last_user_turn(self, state: SessionState) -> Optional[str]:
         if state.is_running:
             return None
         result = self._rewind_history(state, 1)
-        return result["text"] if result and result["text"].strip() else None
+        if not result or result.get("db_error"):
+            return None
+        return result["text"] if result["text"].strip() else None
 
     def _cmd_undo(self, args: str, state: SessionState) -> CommandOutcome:
         n = 1
@@ -3132,6 +3154,12 @@ class CloverACPAgent(acp.Agent):
             return CommandOutcome(
                 text=text,
                 card=build_undo_card(status="noop"),
+            )
+        if result.get("db_error"):
+            text = f"Failed to save undo to database: {result['db_error']}"
+            return CommandOutcome(
+                text=text,
+                card=build_undo_card(status="error", error=text),
             )
         raw_text = result["text"]
         preview = raw_text[:200] + "..." if len(raw_text) > 200 else raw_text

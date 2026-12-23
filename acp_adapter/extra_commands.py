@@ -1248,10 +1248,36 @@ def _format_path_summary(paths: list[str], limit: int = 10) -> str:
     return shown + more
 
 
+def _any_session_running_in_cwd(server: Any, state: Any) -> bool:
+    if state.is_running:
+        return True
+    sm = getattr(server, "session_manager", None)
+    if sm is None:
+        return False
+    sessions = getattr(sm, "_sessions", None)
+    if not isinstance(sessions, dict):
+        return False
+    from acp_adapter.session import _normalize_cwd_for_compare
+
+    target_cwd = _normalize_cwd_for_compare(state.cwd or ".")
+    lock = getattr(sm, "_lock", None)
+    if lock is not None:
+        with lock:
+            active_sessions = list(sessions.values())
+    else:
+        active_sessions = list(sessions.values())
+    for other in active_sessions:
+        if getattr(other, "is_running", False):
+            other_cwd = _normalize_cwd_for_compare(getattr(other, "cwd", None) or ".")
+            if other_cwd == target_cwd:
+                return True
+    return False
+
+
 def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
     from tools.checkpoint_manager import CheckpointManager, format_checkpoint_list
 
-    if state.is_running:
+    if _any_session_running_in_cwd(server, state):
         text = "Wait for the running turn to finish, or /stop it first."
         card = build_command_card(
             "rollback",
@@ -1376,16 +1402,37 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
 
     target_hash: Optional[str] = None
     target_cp: Optional[dict[str, Any]] = None
-    try:
-        idx = int(arg) - 1
-        if 0 <= idx < len(checkpoints):
-            target_cp = checkpoints[idx]
-            target_hash = checkpoints[idx]["hash"]
-    except ValueError:
+    # 1. Exact full/short hash match first so all-digit IDs (e.g. "98484625")
+    # are never misinterpreted as 1-based list indices.
+    for cp in checkpoints:
+        full = str(cp.get("hash") or "")
+        short = str(cp.get("short_hash") or "")
+        if arg == full or (short and arg == short):
+            target_cp = cp
+            target_hash = full
+            break
+    # 2. Prefix match for >=4-char prefixes (still before integer indexing).
+    if not target_hash and len(arg) >= 4:
         for cp in checkpoints:
             full = str(cp.get("hash") or "")
-            short = str(cp.get("short_hash") or "")
-            if arg == full or arg == short or full.startswith(arg):
+            if full and full.startswith(arg):
+                target_cp = cp
+                target_hash = full
+                break
+    # 3. 1-based list index.
+    if not target_hash:
+        try:
+            idx = int(arg) - 1
+            if 0 <= idx < len(checkpoints):
+                target_cp = checkpoints[idx]
+                target_hash = checkpoints[idx]["hash"]
+        except ValueError:
+            pass
+    # 4. Short non-index hex prefix fallback (<4 chars).
+    if not target_hash:
+        for cp in checkpoints:
+            full = str(cp.get("hash") or "")
+            if full and full.startswith(arg):
                 target_cp = cp
                 target_hash = full
                 break
@@ -1416,29 +1463,43 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             if restore_all
             else f"/rollback {short_id} --confirm"
         )
-        scope = (
-            "full restore (will overwrite user edits)"
-            if restore_all
-            else "safe restore (preserves user-edited files)"
-        )
-        lines = [
-            f"Confirm restore to checkpoint {short_id} ({scope})?",
-            "A pre-rollback snapshot will be taken before any files are changed.",
-        ]
+        ledger_empty = False
         preview_skipped: list[str] = []
         preview_restore: list[str] = []
         if not restore_all and hasattr(mgr, "safe_restore_plan"):
             try:
                 plan = mgr.safe_restore_plan(cwd, target_hash)
-                if isinstance(plan, dict) and plan.get("success") and not plan.get("ledger_empty"):
-                    preview_skipped = list(plan.get("skipped") or [])
-                    preview_restore = list(plan.get("restore") or [])
-                    if preview_skipped:
-                        lines.append(
-                            f"Will preserve user-edited/untracked files: {_format_path_summary(preview_skipped)}"
-                        )
+                if isinstance(plan, dict) and plan.get("success"):
+                    if plan.get("ledger_empty"):
+                        ledger_empty = True
+                    else:
+                        preview_skipped = list(plan.get("skipped") or [])
+                        preview_restore = list(plan.get("restore") or [])
             except Exception:
                 logger.debug("ACP /rollback preview plan failed", exc_info=True)
+        if restore_all:
+            scope = "full restore (will overwrite user edits)"
+        elif ledger_empty:
+            scope = (
+                "full restore (no agent-edit ledger for this folder; "
+                "a safety backup will be taken first)"
+            )
+        else:
+            scope = "safe restore (preserves user-edited files)"
+        lines = [
+            f"Confirm restore to checkpoint {short_id} ({scope})?",
+            "A pre-rollback snapshot will be taken before any files are changed.",
+        ]
+        if ledger_empty:
+            lines.append(
+                "Because there is no agent-edit ledger for this folder, "
+                "tracked files will be overwritten with the checkpoint version "
+                "(files over the size cap are preserved)."
+            )
+        elif preview_skipped:
+            lines.append(
+                f"Will preserve user-edited/untracked files: {_format_path_summary(preview_skipped)}"
+            )
         lines.append(f"Run `{confirm_cmd}` to proceed.")
         text = "\n".join(lines)
         preview_data: dict[str, Any] = {
@@ -1455,6 +1516,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             "restored": False,
             "limits": limits_data,
         }
+        if ledger_empty:
+            preview_data["ledgerEmpty"] = True
         if preview_restore or preview_skipped:
             preview_data["plannedRestore"] = preview_restore
             preview_data["skipped_user_edits"] = preview_skipped

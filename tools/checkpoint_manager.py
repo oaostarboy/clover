@@ -1156,9 +1156,13 @@ class CheckpointManager:
         # Only proceed if a backup commit was created or nothing changed;
         # if the backup failed/was skipped (e.g. >_MAX_FILES, git error),
         # abort so user files are never overwritten without a backup.
+        # Skip pruning here so taking the safety snapshot never rewrites or
+        # garbage-collects the target commit before we read it.
         try:
             backup = self._take_detailed(
-                abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})"
+                abs_dir,
+                f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
+                skip_prune=True,
             )
         except Exception as exc:
             logger.warning("Pre-rollback backup raised for %s: %s", abs_dir, exc)
@@ -1176,9 +1180,55 @@ class CheckpointManager:
                 "skipped_oversize": kept_oversize,
             }
 
+        # Verify the target commit tree is still readable before touching any
+        # files on disk (unlink or checkout).
+        ok_tree, _, err_tree = _run_git(
+            ["cat-file", "-e", f"{commit_hash}^{{tree}}"],
+            store, abs_dir,
+        )
+        if not ok_tree:
+            return {
+                "success": False,
+                "error": (
+                    f"Checkpoint '{commit_hash[:8]}' tree is unreadable "
+                    f"({err_tree or 'missing object'}); "
+                    "restore aborted so no files were changed."
+                ),
+                "debug": err_tree or None,
+                "skipped_user_edits": skipped_user_edits,
+                "skipped_oversize": kept_oversize,
+            }
+
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
+        abs_dir_path = Path(abs_dir)
+        unbacked_oversize = set(backup.get("skipped_oversize") or [])
+        backup_commit = backup.get("hash")
+        if not backup_commit and backup.get("status") == "unchanged":
+            ok_ref, ref_sha, _ = _run_git(
+                ["rev-parse", "--verify", f"{_ref_name(dir_hash)}^{{commit}}"],
+                store, abs_dir, allowed_returncodes={128},
+            )
+            if ok_ref and ref_sha:
+                backup_commit = ref_sha
 
+        def _is_unbacked_oversize(rel: str) -> bool:
+            if rel in unbacked_oversize:
+                return True
+            if self.max_file_size_mb <= 0:
+                return False
+            if not self._exceeds_size_cap(abs_dir_path / rel):
+                return False
+            if backup_commit:
+                ok_in_backup, _, _ = _run_git(
+                    ["cat-file", "-e", f"{backup_commit}:{rel}"],
+                    store, abs_dir, allowed_returncodes={1, 128},
+                )
+                if ok_in_backup:
+                    return False
+            return True
+
+        full_restored_files: Optional[List[str]] = None
         if restore_paths is not None:
             # Split into files present in the checkpoint (checkout) and
             # Clover-created files absent from it (delete to restore state).
@@ -1191,7 +1241,7 @@ class CheckpointManager:
                 )
                 if ok_in_commit:
                     checkout_targets.append(rel)
-                elif self._exceeds_size_cap(Path(abs_dir) / rel):
+                elif self._exceeds_size_cap(abs_dir_path / rel):
                     # Absent from the checkpoint because ``max_file_size_mb``
                     # kept it out (_drop_oversize_from_index), not because
                     # Clover created it. Deleting it would not restore a prior
@@ -1205,7 +1255,7 @@ class CheckpointManager:
                     delete_targets.append(rel)
             for rel in delete_targets:
                 try:
-                    target = Path(abs_dir) / rel
+                    target = abs_dir_path / rel
                     if target.is_file() or target.is_symlink():
                         target.unlink()
                 except OSError as exc:
@@ -1221,9 +1271,57 @@ class CheckpointManager:
                     store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                     index_file=index_file,
                 )
+        elif file_path:
+            rel_norm = file_path.replace("\\", "/")
+            if _is_unbacked_oversize(rel_norm):
+                kept_oversize.append(rel_norm)
+                full_restored_files = []
+                ok, stdout, err = True, "", ""
+            else:
+                ok, stdout, err = _run_git(
+                    ["checkout", commit_hash, "--", file_path],
+                    store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+                    index_file=index_file,
+                )
+        elif self.max_file_size_mb > 0 or unbacked_oversize:
+            ok_ls, ls_out, ls_err = _run_git(
+                ["ls-tree", "-r", "--name-only", "-z", commit_hash],
+                store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+            )
+            if not ok_ls:
+                return {
+                    "success": False,
+                    "error": f"Restore failed: {ls_err or 'could not read checkpoint tree'}",
+                    "debug": ls_err or None,
+                }
+            commit_paths = [p for p in ls_out.split("\x00") if p]
+            for rel in commit_paths:
+                if _is_unbacked_oversize(rel):
+                    kept_oversize.append(rel)
+            if kept_oversize:
+                kept_set = set(kept_oversize)
+                checkout_targets = [p for p in commit_paths if p not in kept_set]
+                full_restored_files = checkout_targets
+                ok, stdout, err = True, "", ""
+                BATCH = 200
+                for i in range(0, len(checkout_targets), BATCH):
+                    chunk = checkout_targets[i:i + BATCH]
+                    ok, stdout, err = _run_git(
+                        ["checkout", commit_hash, "--", *chunk],
+                        store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+                        index_file=index_file,
+                    )
+                    if not ok:
+                        break
+            else:
+                ok, stdout, err = _run_git(
+                    ["checkout", commit_hash, "--", "."],
+                    store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+                    index_file=index_file,
+                )
         else:
             ok, stdout, err = _run_git(
-                ["checkout", commit_hash, "--", file_path if file_path else "."],
+                ["checkout", commit_hash, "--", "."],
                 store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                 index_file=index_file,
             )
@@ -1259,6 +1357,10 @@ class CheckpointManager:
             result["skipped_oversize"] = kept_oversize
             if failed_deletes:
                 result["failed_deletes"] = failed_deletes
+        elif kept_oversize:
+            result["skipped_oversize"] = kept_oversize
+            if full_restored_files is not None:
+                result["restored_files"] = full_restored_files
         return result
 
     def get_working_dir_for_path(self, file_path: str) -> str:
@@ -1287,11 +1389,14 @@ class CheckpointManager:
         """Take a snapshot.  Returns True on success (a new commit was written)."""
         return self._take_detailed(working_dir, reason)["status"] == "created"
 
-    def _take_detailed(self, working_dir: str, reason: str) -> Dict:
+    def _take_detailed(
+        self, working_dir: str, reason: str, *, skip_prune: bool = False,
+    ) -> Dict:
         """Take a snapshot and distinguish created vs unchanged vs failed.
 
         Returns ``{"status": "created" | "unchanged" | "failed",
-        "hash": Optional[str], "error": Optional[str]}``.
+        "hash": Optional[str], "error": Optional[str],
+        "skipped_oversize": List[str]}``.
         """
         store = _store_path(CHECKPOINT_BASE)
 
@@ -1353,8 +1458,11 @@ class CheckpointManager:
             logger.debug("Checkpoint git-add failed: %s", err)
             return {"status": "failed", "hash": None, "error": f"git add failed: {err or 'unknown error'}"}
 
+        dropped_oversize: List[str] = []
         if self.max_file_size_mb > 0:
-            self._drop_oversize_from_index(store, working_dir, index_file)
+            dropped_oversize = self._drop_oversize_from_index(
+                store, working_dir, index_file,
+            )
 
         # Compare against the current ref tip (not HEAD — HEAD points to a
         # branch that doesn't exist on a bare store, so ``diff --cached``
@@ -1375,7 +1483,12 @@ class CheckpointManager:
             )
             if ok_diff:
                 logger.debug("Checkpoint skipped: no changes in %s", working_dir)
-                return {"status": "unchanged", "hash": None, "error": None}
+                return {
+                    "status": "unchanged",
+                    "hash": None,
+                    "error": None,
+                    "skipped_oversize": dropped_oversize,
+                }
         else:
             # No ref yet — skip only if the index is empty.
             ok_ls, ls_out, _ = _run_git(
@@ -1385,7 +1498,12 @@ class CheckpointManager:
             )
             if ok_ls and not ls_out.strip():
                 logger.debug("Checkpoint skipped: empty tree in %s", working_dir)
-                return {"status": "unchanged", "hash": None, "error": None}
+                return {
+                    "status": "unchanged",
+                    "hash": None,
+                    "error": None,
+                    "skipped_oversize": dropped_oversize,
+                }
 
         # Write tree from per-project index.
         ok_tree, tree_sha, err = _run_git(
@@ -1433,13 +1551,19 @@ class CheckpointManager:
 
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
 
-        # Real pruning — drop old commits beyond max_snapshots.
-        self._prune(store, working_dir, ref)
+        if not skip_prune:
+            # Real pruning — drop old commits beyond max_snapshots.
+            self._prune(store, working_dir, ref)
 
-        # Enforce global size cap.
-        self._enforce_size_cap(store)
+            # Enforce global size cap.
+            self._enforce_size_cap(store)
 
-        return {"status": "created", "hash": new_sha, "error": None}
+        return {
+            "status": "created",
+            "hash": new_sha,
+            "error": None,
+            "skipped_oversize": dropped_oversize,
+        }
 
     def _exceeds_size_cap(self, path: Path) -> bool:
         """Whether *path* is larger than ``max_file_size_mb``.
@@ -1459,20 +1583,21 @@ class CheckpointManager:
 
     def _drop_oversize_from_index(
         self, store: Path, working_dir: str, index_file: Path,
-    ) -> None:
+    ) -> List[str]:
         """Remove any staged file larger than ``max_file_size_mb`` from the index.
 
         Lets the agent keep snapshotting source code while refusing to
         swallow generated assets (datasets, model weights, logs, videos).
+        Returns the list of dropped repository-relative paths.
         """
         if self.max_file_size_mb <= 0:
-            return
+            return []
         ok, stdout, _ = _run_git(
             ["ls-files", "--cached", "-z"],
             store, working_dir, index_file=index_file,
         )
         if not ok or not stdout:
-            return
+            return []
         # ls-files -z output is NUL-separated. _run_git strips trailing
         # whitespace but that leaves NULs alone; rebuild list.
         paths = [p for p in stdout.split("\x00") if p]
@@ -1485,7 +1610,7 @@ class CheckpointManager:
             rel for rel in paths if self._exceeds_size_cap(abs_workdir / rel)
         ]
         if not oversize:
-            return
+            return []
         logger.debug(
             "Checkpoint: dropping %d oversize file(s) (>%d MB) from index",
             len(oversize), self.max_file_size_mb,
@@ -1500,6 +1625,7 @@ class CheckpointManager:
                 store, working_dir, index_file=index_file,
                 allowed_returncodes={128},
             )
+        return oversize
 
     def _prune(self, store: Path, working_dir: str, ref: str) -> None:
         """Keep only the last ``max_snapshots`` commits on the per-project ref.

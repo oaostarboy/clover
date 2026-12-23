@@ -202,9 +202,15 @@ class SessionManager:
                            SessionDB (``~/.clover/state.db``) is lazily created.
         """
         self._sessions: Dict[str, SessionState] = {}
+        self._restore_errors: Dict[str, str] = {}
         self._lock = Lock()
         self._agent_factory = agent_factory
         self._db_instance = db  # None → lazy-init on first use
+
+    def get_restore_error(self, session_id: str) -> Optional[str]:
+        """Return the last agent-startup error recorded for ``session_id``."""
+        with self._lock:
+            return self._restore_errors.get(session_id)
 
     # ---- public API ---------------------------------------------------------
 
@@ -563,6 +569,9 @@ class SessionManager:
             logger.warning("Failed to load messages for ACP session %s", session_id, exc_info=True)
             history = []
 
+        with self._lock:
+            self._restore_errors.pop(session_id, None)
+
         try:
             agent = self._make_agent(
                 session_id=session_id,
@@ -572,8 +581,10 @@ class SessionManager:
                 base_url=restored_base_url,
                 api_mode=restored_api_mode,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning("Failed to recreate agent for ACP session %s", session_id, exc_info=True)
+            with self._lock:
+                self._restore_errors[session_id] = str(exc)
             return None
 
         state = SessionState(

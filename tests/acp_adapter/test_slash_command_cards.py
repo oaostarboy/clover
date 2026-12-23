@@ -313,7 +313,8 @@ def test_skills_and_memory_pending_write_cards(monkeypatch):
         ],
     }
 
-    wa_mod = _fake_mod(
+    _install_fake_mod(
+        monkeypatch,
         "tools.write_approval",
         SKILLS="skills",
         MEMORY="memory",
@@ -321,14 +322,10 @@ def test_skills_and_memory_pending_write_cards(monkeypatch):
         pending_count=lambda sub: len(pending.get(sub, [])),
         list_pending=lambda sub: pending.get(sub, []),
     )
-    monkeypatch.setitem(sys.modules, "tools.write_approval", wa_mod)
-    monkeypatch.setitem(
-        sys.modules,
+    _install_fake_mod(
+        monkeypatch,
         "clover_cli.write_approval_commands",
-        _fake_mod(
-            "clover_cli.write_approval_commands",
-            handle_pending_subcommand=lambda sub, args, set_mode_fn=None: f"pending for {sub}",
-        ),
+        handle_pending_subcommand=lambda sub, args, set_mode_fn=None: f"pending for {sub}",
     )
 
     acp_agent, state, _fake, _conn, _db = make_agent()
@@ -1104,3 +1101,181 @@ async def test_non_acp_sessions_filtered_and_rejected_with_request_error(tmp_pat
     with pytest.raises(acp.RequestError) as exc_missing_resume:
         await srv.resume_session(cwd=str(tmp_path), session_id="does-not-exist")
     assert exc_missing_resume.value.code == -32002
+
+
+def test_rollback_all_digit_id_and_empty_ledger_confirm_text(monkeypatch):
+    cps = [
+        {"hash": "1111abcd" + "0" * 32, "short_hash": "1111abcd", "timestamp": "2026-12-23T00:01:00Z", "reason": "first", "files_changed": 1},
+        {"hash": "98484625" + "a" * 32, "short_hash": "98484625", "timestamp": "2026-12-23T00:00:00Z", "reason": "digit-id", "files_changed": 1},
+    ]
+    restored_hashes = []
+
+    class FakeCP:
+        def __init__(self, **_kwargs):
+            pass
+
+        def list_checkpoints(self, _cwd):
+            return cps
+
+        def safe_restore_plan(self, _cwd, _commit_hash):
+            return {"success": True, "restore": [], "skipped": [], "ledger_empty": True}
+
+        def restore(self, _cwd, commit_hash, safe=True):
+            restored_hashes.append((commit_hash, safe))
+            return {"success": True, "restored_to": commit_hash[:8]}
+
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.config",
+        load_config=lambda: {"checkpoints": {"enabled": True}},
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "tools.checkpoint_manager",
+        CheckpointManager=FakeCP,
+        format_checkpoint_list=lambda items, cwd: "2 checkpoints",
+    )
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+
+    # Empty ledger confirm must NOT promise safe restore preserving user edits.
+    confirm = acp_agent._execute_slash_command("/rollback 98484625", state)
+    assert_valid_card(confirm.card, "rollback", "list")
+    assert confirm.card["data"]["status"] == "confirm"
+    assert confirm.card["data"]["targetId"] == "98484625"
+    assert confirm.card["data"]["ledgerEmpty"] is True
+    assert "preserves user-edited files" not in confirm.text.lower()
+    assert "full restore" in confirm.text.lower()
+    assert "no agent-edit ledger" in confirm.text.lower()
+
+    # 8-char all-digit checkpoint ID must resolve as hash, not list index #98484625.
+    done = acp_agent._execute_slash_command("/rollback 98484625 --confirm", state)
+    assert_valid_card(done.card, "rollback", "list")
+    assert done.card["data"]["status"] == "done"
+    assert done.card["data"]["restoredId"] == "98484625"
+    assert restored_hashes == [(cps[1]["hash"], True)]
+
+    # Single-digit "1" still selects list index 0 even when hash starts with "1".
+    idx_confirm = acp_agent._execute_slash_command("/rollback 1", state)
+    assert idx_confirm.card["data"]["targetId"] == "1111abcd"
+
+
+def test_rollback_refuses_when_other_session_running_in_same_cwd(monkeypatch, tmp_path):
+    cps = [{"hash": "abcdef1234567890", "short_hash": "abcdef12", "timestamp": "2026-12-23T00:00:00Z", "reason": "one", "files_changed": 1}]
+
+    class FakeCP:
+        def __init__(self, **_kwargs):
+            pass
+
+        def list_checkpoints(self, _cwd):
+            return cps
+
+        def restore(self, _cwd, commit_hash, safe=True):
+            return {"success": True, "restored_to": commit_hash[:8]}
+
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.config",
+        load_config=lambda: {"checkpoints": {"enabled": True}},
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "tools.checkpoint_manager",
+        CheckpointManager=FakeCP,
+        format_checkpoint_list=lambda items, cwd: "1 checkpoint",
+    )
+
+    proj = tmp_path / "proj"
+    other = tmp_path / "other"
+    proj.mkdir()
+    other.mkdir()
+
+    acp_agent, sess_a, _fake, _conn, _db = make_agent()
+    sess_a.cwd = str(proj)
+    sess_a.is_running = True
+
+    sess_b = acp_agent.session_manager.create_session(cwd=str(proj))
+    sess_c = acp_agent.session_manager.create_session(cwd=str(other))
+
+    blocked = acp_agent._execute_slash_command("/rollback 1 --confirm", sess_b)
+    assert_valid_card(blocked.card, "rollback", "list")
+    assert blocked.card["data"]["status"] == "error"
+    assert blocked.card["data"]["busy"] is True
+
+    allowed = acp_agent._execute_slash_command("/rollback 1 --confirm", sess_c)
+    assert allowed.card["data"]["status"] == "done"
+
+
+def test_undo_returns_error_card_when_db_save_fails(tmp_path):
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+    sm = SessionManager(agent_factory=lambda **_k: FakeAgent(), db=db)
+    acp_agent = CloverACPAgent(session_manager=sm)
+    state = sm.create_session(cwd=str(tmp_path))
+    state.history[:] = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+    ]
+    db.replace_messages(state.session_id, state.history)
+
+    orig = db.replace_messages
+
+    def fail_save(*_a, **_kw):
+        raise RuntimeError("database is locked")
+
+    db.replace_messages = fail_save
+    try:
+        outcome = acp_agent._execute_slash_command("/undo", state)
+    finally:
+        db.replace_messages = orig
+
+    assert_valid_card(outcome.card, "undo", "moment")
+    assert outcome.card["data"]["status"] == "error"
+    assert outcome.card["data"]["undoneCount"] == 0
+    assert "database is locked" in outcome.text
+    assert [m["content"] for m in state.history] == ["q", "a"]
+    assert [m["content"] for m in db.get_messages_as_conversation(state.session_id)] == ["q", "a"]
+
+
+@pytest.mark.asyncio
+async def test_load_session_returns_internal_error_when_agent_fails_to_start(tmp_path):
+    import acp
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+    should_fail = {"on": False}
+
+    def _mk(**kwargs):
+        if should_fail["on"]:
+            raise RuntimeError("no credentials")
+        a = FakeAgent()
+        a.session_id = kwargs.get("session_id")
+        return a
+
+    sm = SessionManager(agent_factory=lambda **k: _mk(**k), db=db)
+    srv = CloverACPAgent(session_manager=sm)
+
+    acp_state = sm.create_session(cwd=str(tmp_path))
+    acp_state.history.append({"role": "user", "content": "hello"})
+    sm.save_session(acp_state.session_id)
+    sid = acp_state.session_id
+
+    sm._sessions.pop(sid, None)
+    should_fail["on"] = True
+
+    with pytest.raises(acp.RequestError) as exc_load:
+        await srv.load_session(cwd=str(tmp_path), session_id=sid)
+    assert exc_load.value.code == -32603
+    assert "failed to start agent" in str(exc_load.value).lower()
+    assert "no credentials" in str(exc_load.value)
+    assert "resource not found" not in str(exc_load.value).lower()
+
+    with pytest.raises(acp.RequestError) as exc_resume:
+        await srv.resume_session(cwd=str(tmp_path), session_id=sid)
+    assert exc_resume.value.code == -32603
+    assert "failed to start agent" in str(exc_resume.value).lower()

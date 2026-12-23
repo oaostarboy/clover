@@ -1397,3 +1397,111 @@ class TestRestoreBackupSafety:
         assert result.get("backup_failed") is True
         assert "disk full" in result["error"]
         assert target.read_text() == "MY NEW WORK"
+
+    def test_restore_with_full_history_does_not_prune_target_or_delete_files(
+        self, work_dir,
+    ):
+        (work_dir / "Makefile").write_text("m")
+        m = CheckpointManager(enabled=True, max_snapshots=3)
+        target_file = work_dir / "a.txt"
+        for i in (1, 2, 3):
+            target_file.write_text(f"v{i}")
+            assert m._take(str(work_dir), f"s{i}") is True
+
+        target_file.write_text("agent latest")
+        m.record_agent_write(str(target_file))
+        cps_before = m.list_checkpoints(str(work_dir))
+        assert len(cps_before) == 3
+
+        # Restore middle checkpoint (safe=True) with history already at max_snapshots.
+        middle_hash = cps_before[1]["hash"]
+        res = m.restore(str(work_dir), middle_hash, safe=True)
+        assert res["success"] is True
+        assert res["restored_files"] == ["a.txt"]
+        assert target_file.exists()
+        assert target_file.read_text() == "v2"
+
+        # Pre-rollback backup checkpoint must also be restorable cleanly.
+        backup_hash = m.list_checkpoints(str(work_dir))[0]["hash"]
+        res_undo = m.restore(str(work_dir), backup_hash)
+        assert res_undo["success"] is True
+        assert target_file.read_text() == "agent latest"
+
+        # Full restore (--all / safe=False) of oldest checkpoint also succeeds.
+        cps_now = m.list_checkpoints(str(work_dir))
+        oldest_hash = cps_now[-1]["hash"]
+        res_all = m.restore(str(work_dir), oldest_hash, safe=False)
+        assert res_all["success"] is True
+        assert target_file.exists()
+
+    def test_restore_aborts_if_target_tree_unreadable_after_backup(
+        self, mgr, work_dir, monkeypatch,
+    ):
+        import tools.checkpoint_manager as cm
+
+        (work_dir / "Makefile").write_text("m")
+        target = work_dir / "a.txt"
+        target.write_text("v1")
+        assert mgr._take(str(work_dir), "one") is True
+        cp_hash = mgr.list_checkpoints(str(work_dir))[0]["hash"]
+
+        new_file = work_dir / "created.txt"
+        new_file.write_text("agent created")
+        mgr.record_agent_write(str(new_file))
+        target.write_text("agent edited")
+        mgr.record_agent_write(str(target))
+
+        real_run_git = cm._run_git
+
+        def fail_target_tree(args, *a, **kw):
+            if args == ["cat-file", "-e", f"{cp_hash}^{{tree}}"]:
+                return False, "", "fatal: not a valid object name"
+            return real_run_git(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", fail_target_tree)
+        res = mgr.restore(str(work_dir), cp_hash, safe=True)
+
+        assert res["success"] is False
+        assert "unreadable" in res["error"].lower()
+        assert target.read_text() == "agent edited"
+        assert new_file.exists()
+        assert new_file.read_text() == "agent created"
+
+    @pytest.mark.parametrize("safe_mode", [True, False])
+    def test_restore_preserves_file_that_grew_past_size_cap(self, work_dir, safe_mode):
+        (work_dir / "Makefile").write_text("m")
+        data = work_dir / "data.csv"
+        small = work_dir / "small.txt"
+        data.write_text("old")
+        small.write_text("s1")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=1)
+        assert m._take(str(work_dir), "one") is True
+        cp_hash = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        big_content = "USER WORK " + "x" * 2_000_000
+        data.write_text(big_content)
+        small.write_text("s2")
+
+        res = m.restore(str(work_dir), cp_hash, safe=safe_mode)
+        assert res["success"] is True
+        assert "data.csv" in (res.get("skipped_oversize") or [])
+        assert data.read_text() == big_content
+        assert small.read_text() == "s1"
+
+    def test_single_file_restore_preserves_file_that_grew_past_size_cap(self, work_dir):
+        (work_dir / "Makefile").write_text("m")
+        data = work_dir / "data.csv"
+        data.write_text("old")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=1)
+        assert m._take(str(work_dir), "one") is True
+        cp_hash = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        big_content = "USER WORK " + "x" * 2_000_000
+        data.write_text(big_content)
+
+        res = m.restore(str(work_dir), cp_hash, file_path="data.csv")
+        assert res["success"] is True
+        assert "data.csv" in (res.get("skipped_oversize") or [])
+        assert data.read_text() == big_content
