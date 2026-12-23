@@ -1257,9 +1257,10 @@ def _any_session_running_in_cwd(server: Any, state: Any) -> bool:
     sessions = getattr(sm, "_sessions", None)
     if not isinstance(sessions, dict):
         return False
+    from pathlib import Path
     from acp_adapter.session import _normalize_cwd_for_compare
 
-    target_cwd = _normalize_cwd_for_compare(state.cwd or ".")
+    target_cwd = Path(_normalize_cwd_for_compare(state.cwd or "."))
     lock = getattr(sm, "_lock", None)
     if lock is not None:
         with lock:
@@ -1268,8 +1269,12 @@ def _any_session_running_in_cwd(server: Any, state: Any) -> bool:
         active_sessions = list(sessions.values())
     for other in active_sessions:
         if getattr(other, "is_running", False):
-            other_cwd = _normalize_cwd_for_compare(getattr(other, "cwd", None) or ".")
-            if other_cwd == target_cwd:
+            other_cwd = Path(_normalize_cwd_for_compare(getattr(other, "cwd", None) or "."))
+            if (
+                other_cwd == target_cwd
+                or target_cwd in other_cwd.parents
+                or other_cwd in target_cwd.parents
+            ):
                 return True
     return False
 
@@ -1548,9 +1553,10 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
     ok = bool(res.get("success"))
     skipped_user_edits = list(res.get("skipped_user_edits") or [])
     skipped_oversize = list(res.get("skipped_oversize") or [])
+    skipped_unbacked = list(res.get("skipped_unbacked") or [])
     failed_deletes = list(res.get("failed_deletes") or [])
     backup_failed = bool(res.get("backup_failed"))
-    has_warnings = bool(skipped_user_edits or skipped_oversize or failed_deletes)
+    has_warnings = bool(skipped_user_edits or skipped_oversize or skipped_unbacked or failed_deletes)
 
     if ok:
         lines = [f"Restored checkpoint {short_id}."]
@@ -1559,6 +1565,10 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
         if skipped_oversize:
             lines.append(
                 f"Kept oversize files (excluded from checkpoints): {_format_path_summary(skipped_oversize)}"
+            )
+        if skipped_unbacked:
+            lines.append(
+                f"Kept unbacked files (not in safety backup): {_format_path_summary(skipped_unbacked)}"
             )
         if failed_deletes:
             lines.append(f"Could not delete files: {_format_path_summary(failed_deletes)}")
@@ -1584,6 +1594,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
         "limits": limits_data,
         "result": res,
     }
+    if skipped_unbacked:
+        card_data["skipped_unbacked"] = skipped_unbacked
     if "restored_files" in res:
         card_data["restored_files"] = list(res.get("restored_files") or [])
     if not ok:

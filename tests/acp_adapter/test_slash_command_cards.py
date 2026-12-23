@@ -1279,3 +1279,141 @@ async def test_load_session_returns_internal_error_when_agent_fails_to_start(tmp
         await srv.resume_session(cwd=str(tmp_path), session_id=sid)
     assert exc_resume.value.code == -32603
     assert "failed to start agent" in str(exc_resume.value).lower()
+
+
+def test_rollback_blocked_when_other_session_running_in_parent_or_child_cwd(monkeypatch, tmp_path):
+    """Regression for N4: running turns in parent or child folders must block /rollback."""
+    class FakeCP:
+        def __init__(self, **_kwargs):
+            pass
+
+        def list_checkpoints(self, _cwd):
+            return [
+                {
+                    "hash": "abcdef1234567890",
+                    "short_hash": "abcdef12",
+                    "timestamp": "2026-12-23 12:00",
+                    "reason": "snap",
+                    "files_changed": 1,
+                }
+            ]
+
+        def restore(self, _cwd, _h, safe=True):
+            return {"success": True, "restored_to": "abcdef12"}
+
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.config",
+        load_config=lambda: {"checkpoints": {"enabled": True}},
+        DEFAULT_CONFIG={"checkpoints": {"enabled": False}},
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "tools.checkpoint_manager",
+        CheckpointManager=FakeCP,
+        format_checkpoint_list=lambda items, cwd: "1 checkpoint",
+    )
+
+    parent = tmp_path / "proj"
+    child = parent / "sub"
+    sibling = tmp_path / "proj2"
+    child.mkdir(parents=True)
+    sibling.mkdir()
+
+    acp_agent, sess_parent, _fake, _conn, _db = make_agent()
+    sess_parent.cwd = str(parent)
+    sess_child = acp_agent.session_manager.create_session(cwd=str(child))
+    sess_sibling = acp_agent.session_manager.create_session(cwd=str(sibling))
+
+    # Child running blocks parent.
+    sess_child.is_running = True
+    blocked_parent = acp_agent._execute_slash_command("/rollback 1 --confirm", sess_parent)
+    assert blocked_parent.card["data"]["status"] == "error"
+    assert blocked_parent.card["data"]["busy"] is True
+    # Sibling with shared string prefix ("proj" vs "proj2") is NOT blocked.
+    allowed_sibling = acp_agent._execute_slash_command("/rollback 1 --confirm", sess_sibling)
+    assert allowed_sibling.card["data"]["status"] == "done"
+    sess_child.is_running = False
+
+    # Parent running blocks child.
+    sess_parent.is_running = True
+    blocked_child = acp_agent._execute_slash_command("/rollback 1 --confirm", sess_child)
+    assert blocked_child.card["data"]["status"] == "error"
+    assert blocked_child.card["data"]["busy"] is True
+
+
+@pytest.mark.asyncio
+async def test_retry_reports_db_save_error_instead_of_no_previous(tmp_path):
+    """Regression for N8: /retry must surface DB save errors cleanly."""
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+    sm = SessionManager(agent_factory=lambda **_k: FakeAgent(), db=db)
+    acp_agent = CloverACPAgent(session_manager=sm)
+    conn = CaptureConn()
+    acp_agent.on_connect(conn)
+    state = sm.create_session(cwd=str(tmp_path))
+    state.history[:] = [
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+    ]
+    db.replace_messages(state.session_id, state.history)
+
+    orig = db.replace_messages
+
+    def fail_save(*_a, **_kw):
+        raise RuntimeError("database is locked")
+
+    db.replace_messages = fail_save
+    try:
+        res = await acp_agent.prompt(
+            session_id=state.session_id,
+            prompt=[TextContentBlock(type="text", text="/retry")],
+        )
+    finally:
+        db.replace_messages = orig
+
+    assert res.stop_reason == "end_turn"
+    sent_texts = [
+        getattr(getattr(u, "content", None), "text", "")
+        for _sid, u in conn.updates
+    ]
+    joined = "\n".join(sent_texts)
+    assert "database is locked" in joined
+    assert "no previous" not in joined.lower()
+    assert [m["content"] for m in state.history] == ["first question", "first answer"]
+
+
+def test_undo_card_includes_undone_user_texts_in_chronological_order(tmp_path):
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+    sm = SessionManager(agent_factory=lambda **_k: FakeAgent(), db=db)
+    acp_agent = CloverACPAgent(session_manager=sm)
+    state = sm.create_session(cwd=str(tmp_path))
+    state.history[:] = [
+        {"role": "user", "content": "turn one"},
+        {"role": "assistant", "content": "reply one"},
+        {"role": "user", "content": "turn two"},
+        {"role": "assistant", "content": "reply two"},
+        {"role": "user", "content": [{"type": "text", "text": "turn three"}]},
+        {"role": "assistant", "content": "reply three"},
+    ]
+    db.replace_messages(state.session_id, state.history)
+
+    out2 = acp_agent._execute_slash_command("/undo 2", state)
+    assert_valid_card(out2.card, "undo", "moment")
+    assert out2.card["data"]["status"] == "done"
+    assert out2.card["data"]["undoneUserTexts"] == ["turn two", "turn three"]
+
+    out1 = acp_agent._execute_slash_command("/undo", state)
+    assert out1.card["data"]["status"] == "done"
+    assert out1.card["data"]["undoneUserTexts"] == ["turn one"]
+
+    noop = acp_agent._execute_slash_command("/undo", state)
+    assert noop.card["data"]["status"] == "noop"
+    assert "undoneUserTexts" not in noop.card["data"]

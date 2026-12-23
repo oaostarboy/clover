@@ -325,6 +325,7 @@ def build_undo_card(
     undone_count: int = 0,
     undone_turns: int = 0,
     removed_messages: int = 0,
+    undone_user_texts: Optional[Sequence[str]] = None,
     error: Optional[str] = None,
     busy: bool = False,
 ) -> dict[str, Any]:
@@ -336,6 +337,8 @@ def build_undo_card(
         "undoneTurns": int(undone_turns),
         "removedMessages": int(removed_messages),
     }
+    if normalized_status == "done":
+        data["undoneUserTexts"] = [str(s) for s in (undone_user_texts or ())]
     if busy:
         data["busy"] = True
     if error:

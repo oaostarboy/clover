@@ -446,31 +446,32 @@ class TestSafeRestore:
         assert result["restored_files"] == ["main.py"]
         assert (work_dir / "main.py").read_text() == "print('hello')\n"
 
-    def test_safe_restore_still_reverts_a_file_that_grew_past_the_cap(
+    def test_safe_restore_preserves_agent_file_that_grew_past_the_cap(
         self, work_dir, checkpoint_base, monkeypatch,
     ):
-        """Regression guard for the tempting wrong fix.
+        """Universal invariant (N1): no backup of the current bytes -> never overwrite.
 
-        Dropping every oversize path from the restore plan would also strand
-        this one — small enough to be checkpointed, then bloated by the agent.
-        It IS in the checkpoint, so a prior version exists and reverting to it
-        is exactly what the user asked for. The rule has to key on "absent from
-        the checkpoint", not on "large now".
+        Even when the agent wrote the bloated file (it is in the ledger) and
+        an older small version exists in the target checkpoint, the pre-rollback
+        backup drops the oversize file. Overwriting it would permanently destroy
+        the current bytes with no safety copy, so safe restore must preserve it
+        and report it in ``skipped_oversize``.
         """
         m = self._capped_mgr(checkpoint_base, monkeypatch)
         grew = work_dir / "grew.txt"
         grew.write_text("precious original\n")
         base = self._checkpoint(m, work_dir)
 
-        grew.write_bytes(b"agent bloated it\n" + b"b" * (2 * 1024 * 1024))
+        bloated = b"agent bloated it\n" + b"b" * (2 * 1024 * 1024)
+        grew.write_bytes(bloated)
         m.record_agent_write(str(grew))
 
         result = m.restore(str(work_dir), base, safe=True)
 
         assert result["success"] is True
-        assert grew.read_text() == "precious original\n"
-        assert "grew.txt" in result["restored_files"]
-        assert "grew.txt" not in result.get("skipped_oversize", [])
+        assert grew.read_bytes() == bloated
+        assert "grew.txt" not in result["restored_files"]
+        assert "grew.txt" in result.get("skipped_oversize", [])
 
     def test_the_cap_boundary_is_the_same_on_both_sides_of_the_round_trip(
         self, work_dir, checkpoint_base, monkeypatch,
@@ -1505,3 +1506,125 @@ class TestRestoreBackupSafety:
         assert res["success"] is True
         assert "data.csv" in (res.get("skipped_oversize") or [])
         assert data.read_text() == big_content
+
+    @pytest.mark.parametrize("safe_mode", [True, False])
+    @pytest.mark.parametrize("cap_mb", [1, 0])
+    def test_restore_preserves_gitignored_untracked_file_without_backup(
+        self, work_dir, safe_mode, cap_mb,
+    ):
+        """Regression for N2: a file in an earlier checkpoint later untracked +
+        gitignored is absent from the pre-rollback backup and must never be
+        overwritten in either safe mode or --all (even with size cap disabled)."""
+        (work_dir / "Makefile").write_text("m")
+        a = work_dir / "a.txt"
+        notes = work_dir / "notes.txt"
+        a.write_text("v1")
+        notes.write_text("old notes")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=cap_mb)
+        assert m._take(str(work_dir), "one") is True
+        cp_one = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        notes.unlink()
+        (work_dir / ".gitignore").write_text("notes.txt\n")
+        assert m._take(str(work_dir), "two") is True
+
+        notes.write_text("USER NEW NOTES")
+        m.record_agent_write(str(notes))
+        a.write_text("agent a")
+        m.record_agent_write(str(a))
+
+        res = m.restore(str(work_dir), cp_one, safe=safe_mode)
+        assert res["success"] is True
+        assert notes.read_text() == "USER NEW NOTES"
+        assert "notes.txt" in (res.get("skipped_unbacked") or [])
+        assert "notes.txt" not in (res.get("restored_files") or [])
+        assert a.read_text() == "v1"
+
+    def test_restore_literal_pathspecs_for_bracket_filenames(self, work_dir):
+        """Regression for N3: ``d[1].txt`` must never glob-match ``d1.txt``."""
+        (work_dir / "Makefile").write_text("m")
+        bracket = work_dir / "d[1].txt"
+        plain = work_dir / "d1.txt"
+        bracket.write_text("bracket v1")
+        plain.write_text("plain v1")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=1)
+        assert m._take(str(work_dir), "one") is True
+        cp_one = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        # Safe mode: user hand-edited d1.txt, agent edited d[1].txt.
+        bracket.write_text("bracket agent")
+        m.record_agent_write(str(bracket))
+        plain.write_text("plain agent")
+        m.record_agent_write(str(plain))
+        plain.write_text("MY HAND EDIT")
+
+        res_safe = m.restore(str(work_dir), cp_one, safe=True)
+        assert res_safe["success"] is True
+        assert bracket.read_text() == "bracket v1"
+        assert plain.read_text() == "MY HAND EDIT"
+        assert "d1.txt" in (res_safe.get("skipped_user_edits") or [])
+
+        # Full (--all) mode with oversize d1.txt.
+        big = "BIG " + "x" * 2_000_000
+        bracket.write_text("bracket v2")
+        plain.write_text(big)
+
+        res_all = m.restore(str(work_dir), cp_one, safe=False)
+        assert res_all["success"] is True
+        assert bracket.read_text() == "bracket v1"
+        assert plain.read_text() == big
+        assert "d1.txt" in (res_all.get("skipped_oversize") or [])
+
+    def test_restore_aborts_on_missing_target_blob_without_deleting(self, work_dir):
+        """Regression for N5: a missing blob object in the target checkpoint
+        must abort cleanly instead of deleting the file and reporting success."""
+        import tools.checkpoint_manager as cm
+
+        (work_dir / "Makefile").write_text("m")
+        a = work_dir / "a.txt"
+        a.write_text("ORIGINAL")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=1)
+        assert m._take(str(work_dir), "one") is True
+        cp_one = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        new_file = work_dir / "new.txt"
+        new_file.write_text("agent new")
+        m.record_agent_write(str(new_file))
+        a.write_text("agent latest")
+        m.record_agent_write(str(a))
+
+        store = cm._store_path(cm.CHECKPOINT_BASE)
+        ok, sha, _ = cm._run_git(["rev-parse", f"{cp_one}:a.txt"], store, str(work_dir))
+        assert ok and sha
+        blob_path = store / "objects" / sha[:2] / sha[2:]
+        blob_path.chmod(0o600)
+        blob_path.unlink()
+
+        res = m.restore(str(work_dir), cp_one, safe=True)
+        assert res["success"] is False
+        assert "missing object" in res["error"].lower()
+        assert a.exists() and a.read_text() == "agent latest"
+        assert new_file.exists() and new_file.read_text() == "agent new"
+
+    def test_single_file_restore_preserves_unbacked_gitignored_file(self, work_dir):
+        (work_dir / "Makefile").write_text("m")
+        notes = work_dir / "notes.txt"
+        notes.write_text("old notes")
+
+        m = CheckpointManager(enabled=True, max_file_size_mb=1)
+        assert m._take(str(work_dir), "one") is True
+        cp_one = m.list_checkpoints(str(work_dir))[0]["hash"]
+
+        notes.unlink()
+        (work_dir / ".gitignore").write_text("notes.txt\n")
+        assert m._take(str(work_dir), "two") is True
+
+        notes.write_text("USER NEW NOTES")
+        res = m.restore(str(work_dir), cp_one, file_path="notes.txt")
+        assert res["success"] is True
+        assert notes.read_text() == "USER NEW NOTES"
+        assert "notes.txt" in (res.get("skipped_unbacked") or [])
+        assert res.get("restored_files") == []

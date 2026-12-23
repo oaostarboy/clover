@@ -2142,7 +2142,14 @@ class CloverACPAgent(acp.Agent):
                 await self._run_update_command(user_text, state, _send)
                 return PromptResponse(stop_reason="end_turn")
             if _cmd == "retry":
-                retry_text = self._take_last_user_turn(state)
+                retry_text, retry_error = self._take_last_user_turn_with_error(state)
+                if retry_error:
+                    if self._conn:
+                        await self._conn.session_update(
+                            session_id,
+                            acp.update_agent_message_text(retry_error),
+                        )
+                    return PromptResponse(stop_reason="end_turn")
                 if retry_text is None:
                     if self._conn:
                         await self._conn.session_update(
@@ -3099,11 +3106,18 @@ class CloverACPAgent(acp.Agent):
             return None
         n = min(max(n, 1), len(user_idx))
         cut = user_idx[-n]
-        content = state.history[cut].get("content") or ""
-        if isinstance(content, list):
-            content = "\n".join(
-                p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
-            )
+
+        def _msg_text(raw: Any) -> str:
+            val = raw or ""
+            if isinstance(val, list):
+                val = "\n".join(
+                    p.get("text", "") for p in val if isinstance(p, dict) and p.get("type") == "text"
+                )
+            return str(val)
+
+        # Chronological order from oldest-removed to newest-removed.
+        undone_user_texts = [_msg_text(state.history[i].get("content")) for i in user_idx[-n:]]
+        content = undone_user_texts[0] if undone_user_texts else ""
         removed = len(state.history) - cut
         prev_history = list(state.history)
         del state.history[cut:]
@@ -3118,18 +3132,29 @@ class CloverACPAgent(acp.Agent):
                 logger.warning("ACP rewind persist failed for %s", state.session_id, exc_info=True)
                 state.history[:] = prev_history
                 db_error = str(exc)
-        out: dict[str, Any] = {"turns": n, "count": removed, "text": str(content)}
+        out: dict[str, Any] = {
+            "turns": n,
+            "count": removed,
+            "text": content,
+            "undone_user_texts": undone_user_texts,
+        }
         if db_error is not None:
             out["db_error"] = db_error
         return out
 
-    def _take_last_user_turn(self, state: SessionState) -> Optional[str]:
+    def _take_last_user_turn_with_error(self, state: SessionState) -> tuple[Optional[str], Optional[str]]:
         if state.is_running:
-            return None
+            return None, None
         result = self._rewind_history(state, 1)
-        if not result or result.get("db_error"):
-            return None
-        return result["text"] if result["text"].strip() else None
+        if not result:
+            return None, None
+        if result.get("db_error"):
+            return None, f"Failed to save retry to database: {result['db_error']}"
+        return (result["text"] if result["text"].strip() else None), None
+
+    def _take_last_user_turn(self, state: SessionState) -> Optional[str]:
+        text, _err = self._take_last_user_turn_with_error(state)
+        return text
 
     def _cmd_undo(self, args: str, state: SessionState) -> CommandOutcome:
         n = 1
@@ -3171,6 +3196,7 @@ class CloverACPAgent(acp.Agent):
                 undone_count=result["turns"],
                 undone_turns=result["turns"],
                 removed_messages=result["count"],
+                undone_user_texts=result.get("undone_user_texts"),
             ),
         )
 
