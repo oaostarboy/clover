@@ -1206,17 +1206,76 @@ def _cmd_save(server: Any, args: str, state: Any) -> CommandOutcome:
     return CommandOutcome(text=text, card=card)
 
 
+def _load_checkpoint_settings() -> dict[str, Any]:
+    """Load checkpoint enabled flag and configured limits with safe defaults."""
+    import importlib
+
+    defaults: dict[str, Any] = {
+        "enabled": False,
+        "max_snapshots": 20,
+        "max_total_size_mb": 500,
+        "max_file_size_mb": 10,
+    }
+    cfg: Any = {}
+    try:
+        config_mod = importlib.import_module("clover_cli.config")
+        cfg_defaults = getattr(config_mod, "DEFAULT_CONFIG", None)
+        if isinstance(cfg_defaults, dict) and isinstance(cfg_defaults.get("checkpoints"), dict):
+            defaults.update(cfg_defaults["checkpoints"])
+        load_fn = getattr(config_mod, "load_config", None)
+        if callable(load_fn):
+            cfg = load_fn()
+    except Exception:
+        cfg = {}
+
+    cp_cfg = cfg.get("checkpoints") if isinstance(cfg, dict) else {}
+    if isinstance(cp_cfg, bool):
+        cp_cfg = {"enabled": cp_cfg}
+    elif not isinstance(cp_cfg, dict):
+        cp_cfg = {}
+
+    return {
+        "enabled": bool(cp_cfg.get("enabled", defaults["enabled"])),
+        "max_snapshots": int(cp_cfg.get("max_snapshots", defaults["max_snapshots"])),
+        "max_total_size_mb": int(cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"])),
+        "max_file_size_mb": int(cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])),
+    }
+
+
+def _format_path_summary(paths: list[str], limit: int = 10) -> str:
+    shown = ", ".join(paths[:limit])
+    more = f" (+{len(paths) - limit} more)" if len(paths) > limit else ""
+    return shown + more
+
+
 def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
     from tools.checkpoint_manager import CheckpointManager, format_checkpoint_list
 
-    try:
-        from clover_cli.config import load_config
+    if state.is_running:
+        text = "Wait for the running turn to finish, or /stop it first."
+        card = build_command_card(
+            "rollback",
+            kind="list",
+            title="Checkpoints",
+            summary="Busy",
+            data={
+                "status": "error",
+                "error": text,
+                "busy": True,
+                "cwd": state.cwd or ".",
+                "checkpoints": [],
+                "restored": False,
+            },
+        )
+        return CommandOutcome(text=text, card=card)
 
-        cfg = load_config()
-    except Exception:
-        cfg = {}
-    cp_cfg = cfg.get("checkpoints") if isinstance(cfg, dict) else {}
-    enabled = bool(cp_cfg.get("enabled", True)) if isinstance(cp_cfg, dict) else True
+    cp_settings = _load_checkpoint_settings()
+    enabled = cp_settings["enabled"]
+    limits_data = {
+        "maxSnapshots": cp_settings["max_snapshots"],
+        "maxTotalSizeMb": cp_settings["max_total_size_mb"],
+        "maxFileSizeMb": cp_settings["max_file_size_mb"],
+    }
 
     if not enabled:
         text = t("gateway.rollback.not_enabled")
@@ -1225,17 +1284,34 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             kind="list",
             title="Checkpoints",
             summary="Disabled",
-            data={"enabled": False, "cwd": state.cwd, "checkpoints": []},
+            data={
+                "status": "error",
+                "enabled": False,
+                "error": text,
+                "cwd": state.cwd or ".",
+                "checkpoints": [],
+                "restored": False,
+                "limits": limits_data,
+            },
         )
         return CommandOutcome(text=text, card=card)
 
-    mgr = CheckpointManager(enabled=True)
+    mgr = CheckpointManager(
+        enabled=True,
+        max_snapshots=cp_settings["max_snapshots"],
+        max_total_size_mb=cp_settings["max_total_size_mb"],
+        max_file_size_mb=cp_settings["max_file_size_mb"],
+    )
     cwd = state.cwd or "."
     restore_all = False
+    confirmed = False
     arg_parts = []
     for tok in args.split():
-        if tok.lower() in ("--all", "--force"):
+        low = tok.lower()
+        if low in ("--all", "--force"):
             restore_all = True
+        elif low == "--confirm":
+            confirmed = True
         else:
             arg_parts.append(tok)
     arg = " ".join(arg_parts).strip()
@@ -1259,9 +1335,20 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             kind="list",
             title="Checkpoints",
             summary=f"{len(cp_items)} checkpoint(s)",
-            data={"enabled": True, "cwd": cwd, "checkpoints": cp_items},
+            data={
+                "status": "list",
+                "enabled": True,
+                "cwd": cwd,
+                "checkpoints": cp_items,
+                "limits": limits_data,
+            },
             actions=[
-                {"id": f"restore:{cp['id']}", "label": f"Restore {cp['id']}", "command": f"/rollback {cp['id']}"}
+                {
+                    "id": f"restore:{cp['id']}",
+                    "label": f"Restore {cp['id']}",
+                    "command": f"/rollback {cp['id']}",
+                    "requiresConfirm": True,
+                }
                 for cp in cp_items[:5]
                 if cp["id"]
             ] or None,
@@ -1275,20 +1362,31 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             kind="list",
             title="Checkpoints",
             summary="None found",
-            data={"enabled": True, "cwd": cwd, "checkpoints": [], "restored": False},
+            data={
+                "status": "error",
+                "enabled": True,
+                "cwd": cwd,
+                "checkpoints": [],
+                "restored": False,
+                "error": text,
+                "limits": limits_data,
+            },
         )
         return CommandOutcome(text=text, card=card)
 
     target_hash: Optional[str] = None
+    target_cp: Optional[dict[str, Any]] = None
     try:
         idx = int(arg) - 1
         if 0 <= idx < len(checkpoints):
+            target_cp = checkpoints[idx]
             target_hash = checkpoints[idx]["hash"]
     except ValueError:
         for cp in checkpoints:
             full = str(cp.get("hash") or "")
             short = str(cp.get("short_hash") or "")
             if arg == full or arg == short or full.startswith(arg):
+                target_cp = cp
                 target_hash = full
                 break
 
@@ -1299,26 +1397,141 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             kind="list",
             title="Checkpoints",
             summary="Not found",
-            data={"enabled": True, "cwd": cwd, "checkpoints": cp_items, "restored": False, "error": text},
+            data={
+                "status": "error",
+                "enabled": True,
+                "cwd": cwd,
+                "checkpoints": cp_items,
+                "restored": False,
+                "error": text,
+                "limits": limits_data,
+            },
+        )
+        return CommandOutcome(text=text, card=card)
+
+    short_id = target_hash[:8]
+    if not confirmed:
+        confirm_cmd = (
+            f"/rollback {short_id} --all --confirm"
+            if restore_all
+            else f"/rollback {short_id} --confirm"
+        )
+        scope = (
+            "full restore (will overwrite user edits)"
+            if restore_all
+            else "safe restore (preserves user-edited files)"
+        )
+        lines = [
+            f"Confirm restore to checkpoint {short_id} ({scope})?",
+            "A pre-rollback snapshot will be taken before any files are changed.",
+        ]
+        preview_skipped: list[str] = []
+        preview_restore: list[str] = []
+        if not restore_all and hasattr(mgr, "safe_restore_plan"):
+            try:
+                plan = mgr.safe_restore_plan(cwd, target_hash)
+                if isinstance(plan, dict) and plan.get("success") and not plan.get("ledger_empty"):
+                    preview_skipped = list(plan.get("skipped") or [])
+                    preview_restore = list(plan.get("restore") or [])
+                    if preview_skipped:
+                        lines.append(
+                            f"Will preserve user-edited/untracked files: {_format_path_summary(preview_skipped)}"
+                        )
+            except Exception:
+                logger.debug("ACP /rollback preview plan failed", exc_info=True)
+        lines.append(f"Run `{confirm_cmd}` to proceed.")
+        text = "\n".join(lines)
+        preview_data: dict[str, Any] = {
+            "status": "confirm",
+            "requiresConfirm": True,
+            "confirmed": False,
+            "enabled": True,
+            "cwd": cwd,
+            "checkpoints": cp_items,
+            "targetId": short_id,
+            "targetHash": target_hash,
+            "targetReason": str((target_cp or {}).get("reason") or ""),
+            "restoreAll": restore_all,
+            "restored": False,
+            "limits": limits_data,
+        }
+        if preview_restore or preview_skipped:
+            preview_data["plannedRestore"] = preview_restore
+            preview_data["skipped_user_edits"] = preview_skipped
+        card = build_command_card(
+            "rollback",
+            kind="list",
+            title="Confirm restore",
+            summary=f"Restore {short_id}?",
+            data=preview_data,
+            actions=[
+                {
+                    "id": f"confirm-restore:{short_id}",
+                    "label": f"Confirm restore {short_id}",
+                    "command": confirm_cmd,
+                    "style": "destructive",
+                    "requiresConfirm": True,
+                },
+                {
+                    "id": "cancel-restore",
+                    "label": "Cancel",
+                    "command": "/rollback",
+                },
+            ],
         )
         return CommandOutcome(text=text, card=card)
 
     res = mgr.restore(cwd, target_hash, safe=not restore_all)
     ok = bool(res.get("success"))
-    text = f"Restored checkpoint {target_hash[:8]}." if ok else f"Rollback failed: {res.get('error', 'unknown error')}"
+    skipped_user_edits = list(res.get("skipped_user_edits") or [])
+    skipped_oversize = list(res.get("skipped_oversize") or [])
+    failed_deletes = list(res.get("failed_deletes") or [])
+    backup_failed = bool(res.get("backup_failed"))
+    has_warnings = bool(skipped_user_edits or skipped_oversize or failed_deletes)
+
+    if ok:
+        lines = [f"Restored checkpoint {short_id}."]
+        if skipped_user_edits:
+            lines.append(f"Kept user-edited files: {_format_path_summary(skipped_user_edits)}")
+        if skipped_oversize:
+            lines.append(
+                f"Kept oversize files (excluded from checkpoints): {_format_path_summary(skipped_oversize)}"
+            )
+        if failed_deletes:
+            lines.append(f"Could not delete files: {_format_path_summary(failed_deletes)}")
+        text = "\n".join(lines)
+        summary = f"Restored {short_id} (with warnings)" if has_warnings else f"Restored {short_id}"
+    else:
+        text = f"Rollback failed: {res.get('error', 'unknown error')}"
+        summary = "Backup failed — aborted" if backup_failed else "Restore failed"
+
+    card_data: dict[str, Any] = {
+        "status": "done" if ok else "error",
+        "enabled": True,
+        "cwd": cwd,
+        "checkpoints": cp_items,
+        "restored": ok,
+        "restoredId": short_id if ok else None,
+        "confirmed": True,
+        "restoreAll": restore_all,
+        "backupFailed": backup_failed,
+        "skipped_user_edits": skipped_user_edits,
+        "skipped_oversize": skipped_oversize,
+        "failed_deletes": failed_deletes,
+        "limits": limits_data,
+        "result": res,
+    }
+    if "restored_files" in res:
+        card_data["restored_files"] = list(res.get("restored_files") or [])
+    if not ok:
+        card_data["error"] = str(res.get("error") or "unknown error")
+
     card = build_command_card(
         "rollback",
         kind="list",
         title="Checkpoints",
-        summary=f"Restored {target_hash[:8]}" if ok else "Restore failed",
-        data={
-            "enabled": True,
-            "cwd": cwd,
-            "checkpoints": cp_items,
-            "restored": ok,
-            "restoredId": target_hash[:8] if ok else None,
-            "result": res,
-        },
+        summary=summary,
+        data=card_data,
     )
     return CommandOutcome(text=text, card=card)
 

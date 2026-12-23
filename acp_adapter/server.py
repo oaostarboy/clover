@@ -70,6 +70,7 @@ from acp_adapter.command_cards import (
     build_context_card,
     build_pending_writes_card,
     build_status_card,
+    build_undo_card,
     extract_pending_write_items,
     make_command_update,
 )
@@ -1814,17 +1815,36 @@ class CloverACPAgent(acp.Agent):
             ),
         )
 
+    def _session_not_loadable_error(self, session_id: str) -> acp.RequestError:
+        """Build a JSON-RPC error when a session is missing or non-ACP."""
+        db = self.session_manager._get_db()
+        source = None
+        if db is not None:
+            try:
+                row = db.get_session(session_id)
+                if isinstance(row, dict):
+                    source = row.get("source")
+            except Exception:
+                source = None
+        if source and source != "acp":
+            return acp.RequestError(
+                -32002,
+                f"Session '{session_id}' ({source}) cannot be resumed in ACP.",
+                {"sessionId": session_id, "source": source},
+            )
+        return acp.RequestError.resource_not_found(session_id)
+
     async def load_session(
         self,
         cwd: str,
         session_id: str,
         mcp_servers: list | None = None,
         **kwargs: Any,
-    ) -> LoadSessionResponse | None:
+    ) -> LoadSessionResponse:
         state = self.session_manager.update_cwd(session_id, cwd)
         if state is None:
-            logger.warning("load_session: session %s not found", session_id)
-            return None
+            logger.warning("load_session: session %s not found or not loadable by ACP", session_id)
+            raise self._session_not_loadable_error(session_id)
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("Loaded session %s", session_id)
@@ -1871,8 +1891,8 @@ class CloverACPAgent(acp.Agent):
     ) -> ResumeSessionResponse:
         state = self.session_manager.update_cwd(session_id, cwd)
         if state is None:
-            logger.warning("resume_session: session %s not found, creating new", session_id)
-            state = self.session_manager.create_session(cwd=cwd)
+            logger.warning("resume_session: session %s not found or not loadable by ACP", session_id)
+            raise self._session_not_loadable_error(session_id)
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("Resumed session %s", state.session_id)
@@ -3089,21 +3109,42 @@ class CloverACPAgent(acp.Agent):
         result = self._rewind_history(state, 1)
         return result["text"] if result and result["text"].strip() else None
 
-    def _cmd_undo(self, args: str, state: SessionState) -> str:
+    def _cmd_undo(self, args: str, state: SessionState) -> CommandOutcome:
         n = 1
         if args:
             try:
                 n = int(args.split()[0])
             except ValueError:
-                return t("gateway.undo.invalid_count", arg=args.split()[0])
+                text = t("gateway.undo.invalid_count", arg=args.split()[0])
+                return CommandOutcome(
+                    text=text,
+                    card=build_undo_card(status="error", error=text),
+                )
         if state.is_running:
-            return "Wait for the running turn to finish, or /stop it first."
+            text = "Wait for the running turn to finish, or /stop it first."
+            return CommandOutcome(
+                text=text,
+                card=build_undo_card(status="error", error=text, busy=True),
+            )
         result = self._rewind_history(state, n)
         if result is None:
-            return t("gateway.undo.nothing")
-        text = result["text"]
-        preview = text[:200] + "..." if len(text) > 200 else text
-        return t("gateway.undo.removed", turns=result["turns"], count=result["count"], preview=preview)
+            text = t("gateway.undo.nothing")
+            return CommandOutcome(
+                text=text,
+                card=build_undo_card(status="noop"),
+            )
+        raw_text = result["text"]
+        preview = raw_text[:200] + "..." if len(raw_text) > 200 else raw_text
+        text = t("gateway.undo.removed", turns=result["turns"], count=result["count"], preview=preview)
+        return CommandOutcome(
+            text=text,
+            card=build_undo_card(
+                status="done",
+                undone_count=result["turns"],
+                undone_turns=result["turns"],
+                removed_messages=result["count"],
+            ),
+        )
 
     def _cmd_personality(self, args: str, state: SessionState) -> str:
         from clover_cli.chat_commands import PERSONALITY_UNCHANGED, personality_command

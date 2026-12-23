@@ -319,6 +319,45 @@ def build_compress_card(
     )
 
 
+def build_undo_card(
+    *,
+    status: str,
+    undone_count: int = 0,
+    undone_turns: int = 0,
+    removed_messages: int = 0,
+    error: Optional[str] = None,
+    busy: bool = False,
+) -> dict[str, Any]:
+    """Build a structured ``commandCard`` payload for ``/undo``."""
+    normalized_status = status if status in {"done", "noop", "error"} else "error"
+    data: dict[str, Any] = {
+        "status": normalized_status,
+        "undoneCount": int(undone_count),
+        "undoneTurns": int(undone_turns),
+        "removedMessages": int(removed_messages),
+    }
+    if busy:
+        data["busy"] = True
+    if error:
+        data["error"] = str(error)
+    if normalized_status == "done":
+        title = "Undid last turn" if undone_turns == 1 else f"Undid {undone_turns} turns"
+        summary = f"{undone_turns} turn(s) undone ({removed_messages} message(s))"
+    elif normalized_status == "noop":
+        title = "Nothing to undo"
+        summary = "No turns to undo"
+    else:
+        title = "Undo failed"
+        summary = str(error or "Could not undo")
+    return build_command_card(
+        "undo",
+        kind="moment",
+        title=title,
+        summary=summary,
+        data=data,
+    )
+
+
 def build_pending_writes_card(
     command: str,
     *,

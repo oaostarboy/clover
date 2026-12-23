@@ -1153,7 +1153,28 @@ class CheckpointManager:
                     }
 
         # Take a pre-rollback snapshot so you can undo the undo.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})")
+        # Only proceed if a backup commit was created or nothing changed;
+        # if the backup failed/was skipped (e.g. >_MAX_FILES, git error),
+        # abort so user files are never overwritten without a backup.
+        try:
+            backup = self._take_detailed(
+                abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})"
+            )
+        except Exception as exc:
+            logger.warning("Pre-rollback backup raised for %s: %s", abs_dir, exc)
+            backup = {"status": "failed", "hash": None, "error": str(exc)}
+        if backup.get("status") == "failed":
+            err_detail = backup.get("error") or "unknown error"
+            return {
+                "success": False,
+                "error": (
+                    f"Pre-rollback backup failed ({err_detail}); "
+                    "restore aborted so no files were overwritten."
+                ),
+                "backup_failed": True,
+                "skipped_user_edits": skipped_user_edits,
+                "skipped_oversize": kept_oversize,
+            }
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1263,20 +1284,32 @@ class CheckpointManager:
     # ------------------------------------------------------------------
 
     def _take(self, working_dir: str, reason: str) -> bool:
-        """Take a snapshot.  Returns True on success."""
+        """Take a snapshot.  Returns True on success (a new commit was written)."""
+        return self._take_detailed(working_dir, reason)["status"] == "created"
+
+    def _take_detailed(self, working_dir: str, reason: str) -> Dict:
+        """Take a snapshot and distinguish created vs unchanged vs failed.
+
+        Returns ``{"status": "created" | "unchanged" | "failed",
+        "hash": Optional[str], "error": Optional[str]}``.
+        """
         store = _store_path(CHECKPOINT_BASE)
 
         err = _init_store(store, working_dir)
         if err:
             logger.debug("Checkpoint store init failed: %s", err)
-            return False
+            return {"status": "failed", "hash": None, "error": f"store init failed: {err}"}
 
         _touch_project(store, working_dir)
 
         # Quick size guard — don't try to snapshot enormous directories
         if _dir_file_count(working_dir) > _MAX_FILES:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
-            return False
+            return {
+                "status": "failed",
+                "hash": None,
+                "error": f"directory exceeds max file count ({_MAX_FILES})",
+            }
 
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)
@@ -1318,7 +1351,7 @@ class CheckpointManager:
         )
         if not ok:
             logger.debug("Checkpoint git-add failed: %s", err)
-            return False
+            return {"status": "failed", "hash": None, "error": f"git add failed: {err or 'unknown error'}"}
 
         if self.max_file_size_mb > 0:
             self._drop_oversize_from_index(store, working_dir, index_file)
@@ -1342,7 +1375,7 @@ class CheckpointManager:
             )
             if ok_diff:
                 logger.debug("Checkpoint skipped: no changes in %s", working_dir)
-                return False
+                return {"status": "unchanged", "hash": None, "error": None}
         else:
             # No ref yet — skip only if the index is empty.
             ok_ls, ls_out, _ = _run_git(
@@ -1352,7 +1385,7 @@ class CheckpointManager:
             )
             if ok_ls and not ls_out.strip():
                 logger.debug("Checkpoint skipped: empty tree in %s", working_dir)
-                return False
+                return {"status": "unchanged", "hash": None, "error": None}
 
         # Write tree from per-project index.
         ok_tree, tree_sha, err = _run_git(
@@ -1361,7 +1394,11 @@ class CheckpointManager:
         )
         if not ok_tree or not tree_sha:
             logger.debug("Checkpoint write-tree failed: %s", err)
-            return False
+            return {
+                "status": "failed",
+                "hash": None,
+                "error": f"git write-tree failed: {err or 'unknown error'}",
+            }
 
         # Build commit (parent = current ref tip, if any).
         commit_args = ["commit-tree", tree_sha, "-m", reason, "--no-gpg-sign"]
@@ -1373,7 +1410,11 @@ class CheckpointManager:
         )
         if not ok_commit or not new_sha:
             logger.debug("Checkpoint commit-tree failed: %s", err)
-            return False
+            return {
+                "status": "failed",
+                "hash": None,
+                "error": f"git commit-tree failed: {err or 'unknown error'}",
+            }
 
         # Update the per-project ref.
         update_args = ["update-ref", ref, new_sha]
@@ -1384,7 +1425,11 @@ class CheckpointManager:
         )
         if not ok_update:
             logger.debug("Checkpoint update-ref failed: %s", err)
-            return False
+            return {
+                "status": "failed",
+                "hash": None,
+                "error": f"git update-ref failed: {err or 'unknown error'}",
+            }
 
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
 
@@ -1394,7 +1439,7 @@ class CheckpointManager:
         # Enforce global size cap.
         self._enforce_size_cap(store)
 
-        return True
+        return {"status": "created", "hash": new_sha, "error": None}
 
     def _exceeds_size_cap(self, path: Path) -> bool:
         """Whether *path* is larger than ``max_file_size_mb``.

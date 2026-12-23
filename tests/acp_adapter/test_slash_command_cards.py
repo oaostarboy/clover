@@ -450,20 +450,47 @@ def test_rollback_list_and_restore(monkeypatch):
         }
     ]
 
+    init_kwargs = []
+    restore_calls = []
+
     class FakeCP:
-        def __init__(self, enabled=True):
+        def __init__(self, enabled=True, max_snapshots=20, max_total_size_mb=500, max_file_size_mb=10):
+            init_kwargs.append({
+                "enabled": enabled,
+                "max_snapshots": max_snapshots,
+                "max_total_size_mb": max_total_size_mb,
+                "max_file_size_mb": max_file_size_mb,
+            })
             self.enabled = enabled
 
         def list_checkpoints(self, _cwd):
             return cps
 
         def restore(self, _cwd, commit_hash, safe=True):
-            return {"success": True, "hash": commit_hash, "safe": safe}
+            restore_calls.append({"hash": commit_hash, "safe": safe})
+            return {
+                "success": True,
+                "hash": commit_hash,
+                "safe": safe,
+                "skipped_user_edits": ["notes.md"],
+                "skipped_oversize": ["big.bin"],
+                "failed_deletes": ["locked.tmp"],
+            }
 
     monkeypatch.setitem(
         sys.modules,
         "clover_cli.config",
-        _fake_mod("clover_cli.config", load_config=lambda: {"checkpoints": {"enabled": True}}),
+        _fake_mod(
+            "clover_cli.config",
+            load_config=lambda: {
+                "checkpoints": {
+                    "enabled": True,
+                    "max_snapshots": 7,
+                    "max_total_size_mb": 123,
+                    "max_file_size_mb": 4,
+                }
+            },
+        ),
     )
     monkeypatch.setitem(
         sys.modules,
@@ -480,11 +507,37 @@ def test_rollback_list_and_restore(monkeypatch):
     assert_valid_card(listed.card, "rollback", "list")
     assert listed.card["data"]["checkpoints"][0]["id"] == "abcdef12"
     assert listed.card["data"]["checkpoints"][0]["filesChanged"] == 3
+    assert listed.card["actions"][0]["requiresConfirm"] is True
+    assert listed.card["actions"][0]["command"] == "/rollback abcdef12"
+    assert init_kwargs[-1] == {
+        "enabled": True,
+        "max_snapshots": 7,
+        "max_total_size_mb": 123,
+        "max_file_size_mb": 4,
+    }
 
-    restored = acp_agent._execute_slash_command("/rollback 1", state)
+    # Without --confirm, /rollback <id> must NOT restore — it returns a confirm card.
+    preview = acp_agent._execute_slash_command("/rollback 1", state)
+    assert_valid_card(preview.card, "rollback", "list")
+    assert preview.card["data"]["status"] == "confirm"
+    assert preview.card["data"]["requiresConfirm"] is True
+    assert preview.card["data"]["restored"] is False
+    assert restore_calls == []
+    assert any(a["command"] == "/rollback abcdef12 --confirm" for a in preview.card["actions"])
+
+    # With --confirm, restore proceeds and surfaces kept/failed paths.
+    restored = acp_agent._execute_slash_command("/rollback 1 --confirm", state)
     assert_valid_card(restored.card, "rollback", "list")
+    assert restored.card["data"]["status"] == "done"
     assert restored.card["data"]["restored"] is True
     assert restored.card["data"]["restoredId"] == "abcdef12"
+    assert restored.card["data"]["skipped_user_edits"] == ["notes.md"]
+    assert restored.card["data"]["skipped_oversize"] == ["big.bin"]
+    assert restored.card["data"]["failed_deletes"] == ["locked.tmp"]
+    assert "notes.md" in restored.text
+    assert "big.bin" in restored.text
+    assert "locked.tmp" in restored.text
+    assert restore_calls == [{"hash": "abcdef1234567890", "safe": True}]
 
 
 @pytest.mark.asyncio
@@ -893,3 +946,161 @@ def test_model_turn_commands_and_refine_review_council_reload_mcp(monkeypatch):
     rmcp = acp_agent._execute_slash_command("/reload-mcp", state)
     assert_valid_card(rmcp.card, "reload-mcp", "plain")
     assert rmcp.card["data"]["reloaded"] is True
+
+
+def test_rollback_refuses_while_running_and_defaults_disabled(monkeypatch):
+    acp_agent, state, _fake, _conn, _db = make_agent()
+
+    # Refuses while a turn is running.
+    state.is_running = True
+    busy = acp_agent._execute_slash_command("/rollback 1 --confirm", state)
+    assert_valid_card(busy.card, "rollback", "list")
+    assert busy.card["data"]["status"] == "error"
+    assert busy.card["data"]["busy"] is True
+    assert busy.card["data"]["restored"] is False
+    assert "running turn" in busy.text.lower()
+
+    # Defaults to disabled when checkpoints config is absent.
+    state.is_running = False
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.config",
+        _fake_mod("clover_cli.config", load_config=lambda: {}),
+    )
+    disabled = acp_agent._execute_slash_command("/rollback", state)
+    assert_valid_card(disabled.card, "rollback", "list")
+    assert disabled.card["data"]["enabled"] is False
+    assert disabled.card["data"]["status"] == "error"
+
+
+def test_rollback_backup_failure_card(monkeypatch):
+    cps = [{"hash": "abcdef1234567890", "short_hash": "abcdef12", "timestamp": "2026-12-23T00:00:00Z", "reason": "one", "files_changed": 1}]
+
+    class FailingCP:
+        def __init__(self, **_kwargs):
+            pass
+
+        def list_checkpoints(self, _cwd):
+            return cps
+
+        def restore(self, _cwd, _commit_hash, safe=True):
+            return {
+                "success": False,
+                "backup_failed": True,
+                "error": "Pre-rollback backup failed (too many files); restore aborted so no files were overwritten.",
+            }
+
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.config",
+        _fake_mod("clover_cli.config", load_config=lambda: {"checkpoints": {"enabled": True}}),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.checkpoint_manager",
+        _fake_mod(
+            "tools.checkpoint_manager",
+            CheckpointManager=FailingCP,
+            format_checkpoint_list=lambda items, cwd: "1 checkpoint",
+        ),
+    )
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    res = acp_agent._execute_slash_command("/rollback 1 --confirm", state)
+    assert_valid_card(res.card, "rollback", "list")
+    assert res.card["data"]["status"] == "error"
+    assert res.card["data"]["restored"] is False
+    assert res.card["data"]["backupFailed"] is True
+    assert "aborted" in res.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_undo_emits_structured_command_card():
+    acp_agent, state, _fake, conn, _db = make_agent()
+
+    # Empty history -> noop
+    noop = acp_agent._execute_slash_command("/undo", state)
+    assert_valid_card(noop.card, "undo", "moment")
+    assert noop.card["data"]["status"] == "noop"
+    assert noop.card["data"]["undoneCount"] == 0
+    assert noop.card["data"]["undoneTurns"] == 0
+
+    # Invalid count -> error
+    bad = acp_agent._execute_slash_command("/undo nope", state)
+    assert_valid_card(bad.card, "undo", "moment")
+    assert bad.card["data"]["status"] == "error"
+    assert bad.card["data"]["undoneCount"] == 0
+
+    # Real exchange containing the word "error" -> status must be "done", count 1
+    state.history = [
+        {"role": "user", "content": "fix this error"},
+        {"role": "assistant", "content": "ok"},
+    ]
+    await acp_agent.prompt(
+        session_id=state.session_id,
+        prompt=[TextContentBlock(type="text", text="/undo")],
+    )
+    update = conn.updates[-2][1]
+    card = update.field_meta["clover"]["commandCard"]
+    assert_valid_card(card, "undo", "moment")
+    assert card["data"]["status"] == "done"
+    assert card["data"]["undoneCount"] == 1
+    assert card["data"]["undoneTurns"] == 1
+    assert card["data"]["removedMessages"] == 2
+    assert state.history == []
+
+    # Running turn -> error with busy flag
+    state.history = [{"role": "user", "content": "hello"}]
+    state.is_running = True
+    busy = acp_agent._execute_slash_command("/undo", state)
+    assert_valid_card(busy.card, "undo", "moment")
+    assert busy.card["data"]["status"] == "error"
+    assert busy.card["data"]["busy"] is True
+    assert busy.card["data"]["undoneCount"] == 0
+    assert len(state.history) == 1
+
+
+@pytest.mark.asyncio
+async def test_non_acp_sessions_filtered_and_rejected_with_request_error(tmp_path):
+    import acp
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+
+    def _mk(**kwargs):
+        a = FakeAgent()
+        a.session_id = kwargs.get("session_id")
+        return a
+
+    sm = SessionManager(agent_factory=lambda **k: _mk(**k), db=db)
+    srv = CloverACPAgent(session_manager=sm)
+
+    db.create_session("tg1", "telegram")
+    db.append_message("tg1", "user", "hello from telegram")
+
+    acp_state = sm.create_session(cwd=str(tmp_path))
+    acp_state.history.append({"role": "user", "content": "hello from acp"})
+    sm.save_session(acp_state.session_id)
+
+    listed = await srv.list_sessions()
+    ids = [s.session_id for s in listed.sessions]
+    assert acp_state.session_id in ids
+    assert "tg1" not in ids
+
+    with pytest.raises(acp.RequestError) as exc_load:
+        await srv.load_session(cwd=str(tmp_path), session_id="tg1")
+    assert exc_load.value.code == -32002
+
+    with pytest.raises(acp.RequestError) as exc_resume:
+        await srv.resume_session(cwd=str(tmp_path), session_id="tg1")
+    assert exc_resume.value.code == -32002
+
+    with pytest.raises(acp.RequestError) as exc_missing:
+        await srv.load_session(cwd=str(tmp_path), session_id="does-not-exist")
+    assert exc_missing.value.code == -32002
+
+    with pytest.raises(acp.RequestError) as exc_missing_resume:
+        await srv.resume_session(cwd=str(tmp_path), session_id="does-not-exist")
+    assert exc_missing_resume.value.code == -32002

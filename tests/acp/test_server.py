@@ -282,9 +282,16 @@ class TestSessionOps:
 
 
     @pytest.mark.asyncio
-    async def test_load_session_not_found_returns_none(self, agent):
-        resp = await agent.load_session(cwd="/tmp", session_id="bogus")
-        assert resp is None
+    async def test_load_session_not_found_raises_request_error(self, agent):
+        with pytest.raises(acp.RequestError) as exc_info:
+            await agent.load_session(cwd="/tmp", session_id="bogus")
+        assert exc_info.value.code == -32002
+
+    @pytest.mark.asyncio
+    async def test_resume_session_not_found_raises_request_error(self, agent):
+        with pytest.raises(acp.RequestError) as exc_info:
+            await agent.resume_session(cwd="/tmp", session_id="bogus")
+        assert exc_info.value.code == -32002
 
 
 

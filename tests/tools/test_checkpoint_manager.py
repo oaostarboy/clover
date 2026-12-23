@@ -1312,3 +1312,88 @@ class TestSessionDiff:
         assert result["success"] is True
         assert "feature.py" in result["diff"]
         assert "+x = 1" in result["diff"]
+
+
+# =========================================================================
+# No-backup, no-restore safety guarantee
+# =========================================================================
+
+class TestRestoreBackupSafety:
+    def test_aborts_restore_when_backup_skipped_due_to_max_files(self, mgr, work_dir, monkeypatch):
+        import tools.checkpoint_manager as cm
+
+        target = work_dir / "a.txt"
+        target.write_text("v1")
+        assert mgr.ensure_checkpoint(str(work_dir), "one") is True
+        cps = mgr.list_checkpoints(str(work_dir))
+        assert len(cps) == 1
+
+        target.write_text("MY NEW WORK")
+        monkeypatch.setattr(cm, "_MAX_FILES", 0)
+        result = mgr.restore(str(work_dir), cps[0]["hash"])
+
+        assert result["success"] is False
+        assert result.get("backup_failed") is True
+        assert target.read_text() == "MY NEW WORK"
+        assert len(mgr.list_checkpoints(str(work_dir))) == 1
+
+    def test_aborts_restore_when_backup_git_add_fails(self, mgr, work_dir, monkeypatch):
+        import tools.checkpoint_manager as cm
+
+        target = work_dir / "a.txt"
+        target.write_text("v1")
+        assert mgr.ensure_checkpoint(str(work_dir), "one") is True
+        cps = mgr.list_checkpoints(str(work_dir))
+
+        target.write_text("MY NEW WORK")
+        real_run_git = cm._run_git
+
+        def fail_add(args, *a, **kw):
+            if args and args[0] == "add":
+                return False, "", "simulated git add failure"
+            return real_run_git(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", fail_add)
+        result = mgr.restore(str(work_dir), cps[0]["hash"])
+
+        assert result["success"] is False
+        assert result.get("backup_failed") is True
+        assert "git add failed" in result["error"]
+        assert target.read_text() == "MY NEW WORK"
+
+    def test_restore_proceeds_when_nothing_changed_since_checkpoint(self, mgr, work_dir):
+        target = work_dir / "a.txt"
+        target.write_text("v1")
+        assert mgr._take(str(work_dir), "one") is True
+        first = mgr.list_checkpoints(str(work_dir))[0]["hash"]
+
+        target.write_text("v2")
+        assert mgr._take(str(work_dir), "two") is True
+
+        # Nothing changed since checkpoint "two" -> _take_detailed returns "unchanged".
+        snap = mgr._take_detailed(str(work_dir), "noop check")
+        assert snap["status"] == "unchanged"
+
+        # Restore back to "one" must still succeed without requiring a duplicate backup commit.
+        result = mgr.restore(str(work_dir), first)
+        assert result["success"] is True
+        assert target.read_text() == "v1"
+
+    def test_aborts_restore_when_backup_raises(self, mgr, work_dir, monkeypatch):
+        target = work_dir / "a.txt"
+        target.write_text("v1")
+        assert mgr.ensure_checkpoint(str(work_dir), "one") is True
+        cps = mgr.list_checkpoints(str(work_dir))
+
+        target.write_text("MY NEW WORK")
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(mgr, "_take_detailed", boom)
+        result = mgr.restore(str(work_dir), cps[0]["hash"])
+
+        assert result["success"] is False
+        assert result.get("backup_failed") is True
+        assert "disk full" in result["error"]
+        assert target.read_text() == "MY NEW WORK"

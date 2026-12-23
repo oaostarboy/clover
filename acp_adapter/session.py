@@ -290,6 +290,9 @@ class SessionManager:
         if db is not None:
             try:
                 for row in db.list_sessions_rich(source="acp", limit=1000):
+                    row_source = row.get("source")
+                    if row_source is not None and row_source != "acp":
+                        continue
                     persisted_rows[str(row["id"])] = dict(row)
             except Exception:
                 logger.debug("Failed to load ACP sessions from DB", exc_info=True)
