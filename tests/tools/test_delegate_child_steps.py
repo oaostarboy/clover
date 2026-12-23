@@ -35,12 +35,12 @@ def _clean():
 
 # -- schema ------------------------------------------------------------------
 
-def test_task_schema_offers_optional_steps_in_one_short_sentence():
+def test_task_schema_asks_every_task_for_its_checklist():
     item = dt.DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]
     steps = item["properties"]["steps"]
     assert steps["type"] == "array" and steps["items"] == {"type": "string"}
-    assert "steps" not in item["required"]
-    assert steps["description"].count(".") == 1 and len(steps["description"]) < 100
+    assert "steps" in item["required"]
+    assert len(steps["description"]) < 320
 
 
 def test_task_steps_use_the_same_validation_as_handoff_steps():

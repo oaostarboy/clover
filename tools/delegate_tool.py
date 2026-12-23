@@ -6784,9 +6784,12 @@ DELEGATE_TASK_SCHEMA = {
                         "title": {
                             "type": "string",
                             "description": (
-                                "ALWAYS pass this: 2-5 plain words the user "
-                                "sees as the helper's card title, e.g. "
-                                "'Storage check'. Never copy the goal."
+                                "The card title the user sees. Say what they "
+                                "get, starting with a verb, in 3-7 plain "
+                                "words and the user's language, e.g. 'Make "
+                                "group chats smoother'. No build numbers, "
+                                "code names, file names, jargon or '+'. "
+                                "Never copy the goal."
                             ),
                         },
                         "route": {
@@ -6801,8 +6804,13 @@ DELEGATE_TASK_SCHEMA = {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "Optional 1-6 short steps for this child's "
-                                "own checklist on the user's card."
+                                "The checklist the user watches tick off on "
+                                "the card: 2-6 short steps in order (1 only "
+                                "for a one-step task), covering the whole job "
+                                "including checking the result. Each starts "
+                                "with a verb, in plain words and the user's "
+                                "language (max 60 characters): no commands, "
+                                "file paths or jargon."
                             ),
                         },
                         "context": {
@@ -6828,7 +6836,10 @@ DELEGATE_TASK_SCHEMA = {
                             ),
                         },
                     },
-                    "required": ["goal"],
+                    # title and steps are what the user's card shows. Asked of
+                    # the model here; the handler still accepts a task without
+                    # them (old transcripts) and builds both from the goal.
+                    "required": ["goal", "title", "steps"],
                 },
                 # No maxItems — the runtime limit is configurable via
                 # delegation.max_concurrent_children (default 3) and
