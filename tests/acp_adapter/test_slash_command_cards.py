@@ -1,0 +1,895 @@
+"""Tests for ACP slash command advertisement, execution, and commandCard payloads."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from acp.schema import AgentMessageChunk, TextContentBlock
+
+from acp_adapter.command_cards import (
+    CARD_KINDS,
+    COMMAND_CARD_VERSION,
+    parse_diff_files,
+)
+from acp_adapter.server import CloverACPAgent
+from acp_adapter.session import SessionManager
+
+ADDED_COMMANDS = {
+    "agents",
+    "bg",
+    "blueprint",
+    "bundles",
+    "busy",
+    "codex-runtime",
+    "council",
+    "curator",
+    "debug",
+    "diff",
+    "egress",
+    "goal",
+    "heartbeat",
+    "init",
+    "insights",
+    "kanban",
+    "learn",
+    "loop",
+    "memory",
+    "moa",
+    "pause",
+    "plan",
+    "profile",
+    "refine",
+    "reload-mcp",
+    "results",
+    "review",
+    "rollback",
+    "save",
+    "subgoal",
+    "suggestions",
+    "title",
+    "whoami",
+}
+
+
+class FakeAgent:
+    def __init__(self):
+        self.model = "fake-model"
+        self.provider = "fake-provider"
+        self.enabled_toolsets = ["clover-acp"]
+        self.disabled_toolsets = []
+        self.tools = []
+        self.valid_tool_names = {"skill_manage"}
+        self._supports_active_turn_redirect = True
+        self._cached_system_prompt = "sys"
+        self.session_total_tokens = 1234
+        self.context_compressor = SimpleNamespace(
+            context_length=100_000,
+            threshold_tokens=80_000,
+        )
+        self.compression_enabled = True
+        self.steers = []
+        self.redirects = []
+        self.runs = []
+        self.spawned_reviews = []
+
+    def steer(self, text):
+        self.steers.append(text)
+        return True
+
+    def redirect(self, text):
+        self.redirects.append(text)
+        return True
+
+    def _compress_context(self, history, system_prompt, *, approx_tokens, task_id, force):
+        return history[:1], {}
+
+    def _spawn_background_review(self, **kwargs):
+        self.spawned_reviews.append(kwargs)
+
+    def run_conversation(self, *, user_message, conversation_history, task_id, **kwargs):
+        self.runs.append(user_message)
+        messages = list(conversation_history or [])
+        messages.append({"role": "user", "content": user_message})
+        final = f"ran: {user_message}"
+        messages.append({"role": "assistant", "content": final})
+        return {"final_response": final, "messages": messages}
+
+
+class CaptureConn:
+    def __init__(self):
+        self.updates = []
+
+    async def session_update(self, *args, **kwargs):
+        if kwargs:
+            self.updates.append((kwargs.get("session_id"), kwargs.get("update")))
+        else:
+            self.updates.append((args[0], args[1]))
+
+    async def request_permission(self, *args, **kwargs):
+        return SimpleNamespace(outcome="allow")
+
+
+class FakeDb:
+    def __init__(self):
+        self.titles = {}
+
+    def get_session(self, session_id, *_args, **_kwargs):
+        return {"session_id": session_id, "title": self.titles.get(session_id)}
+
+    def create_session(self, *_args, **_kwargs):
+        return None
+
+    def update_session(self, *_args, **_kwargs):
+        return None
+
+    def replace_messages(self, *_args, **_kwargs):
+        return None
+
+    def get_session_title(self, session_id):
+        return self.titles.get(session_id)
+
+    def set_session_title(self, session_id, title):
+        self.titles[session_id] = title
+        return True
+
+    def export_session(self, session_id):
+        return {
+            "session_id": session_id,
+            "model": "fake-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+
+    def inbox_for_owners(self, owner_ids):
+        return [
+            {
+                "key": "inbox_1",
+                "title": "Async check",
+                "state": "waiting",
+                "payload": "All green",
+            }
+        ]
+
+
+def make_agent(cwd="."):
+    fake = FakeAgent()
+    db = FakeDb()
+    manager = SessionManager(agent_factory=lambda **kwargs: fake, db=db)
+    acp_agent = CloverACPAgent(session_manager=manager)
+    state = manager.create_session(cwd=str(cwd))
+    conn = CaptureConn()
+    acp_agent.on_connect(conn)
+    return acp_agent, state, fake, conn, db
+
+
+def assert_valid_card(card, expected_command, expected_kind=None):
+    assert isinstance(card, dict)
+    assert card["version"] == COMMAND_CARD_VERSION
+    assert card["command"] == expected_command
+    assert card["kind"] in CARD_KINDS
+    if expected_kind is not None:
+        assert card["kind"] == expected_kind
+    assert isinstance(card["title"], str) and card["title"]
+    assert isinstance(card["data"], dict)
+
+
+def _first_card_update(conn):
+    for _sid, update in conn.updates:
+        if isinstance(update, AgentMessageChunk) and update.field_meta:
+            clover = update.field_meta.get("clover") or {}
+            if "commandCard" in clover:
+                return update, clover["commandCard"]
+    raise AssertionError(f"No commandCard update found in {conn.updates!r}")
+
+
+def _install_fake_mod(monkeypatch, name, **attrs):
+    m = _fake_mod(name, **attrs)
+    monkeypatch.setitem(sys.modules, name, m)
+    if "." in name:
+        parent_name, attr = name.rsplit(".", 1)
+        parent = sys.modules.get(parent_name)
+        if parent is None:
+            parent = _fake_mod(parent_name, __path__=[])
+            monkeypatch.setitem(sys.modules, parent_name, parent)
+        monkeypatch.setattr(parent, attr, m, raising=False)
+    return m
+
+
+def _fake_mod(name, **attrs):
+    m = ModuleType(name)
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    return m
+
+
+# ---- Advertisement & backward compatibility --------------------------------
+
+
+def test_all_new_commands_registered_and_advertised():
+    slash_names = set(CloverACPAgent._SLASH_COMMANDS.keys())
+    advertised_names = {entry["name"] for entry in CloverACPAgent._ADVERTISED_COMMANDS}
+    available_names = {cmd.name for cmd in CloverACPAgent._available_commands()}
+
+    missing_slash = ADDED_COMMANDS - slash_names
+    missing_adv = ADDED_COMMANDS - advertised_names
+    missing_avail = ADDED_COMMANDS - available_names
+
+    assert not missing_slash, f"Missing from _SLASH_COMMANDS: {sorted(missing_slash)}"
+    assert not missing_adv, f"Missing from _ADVERTISED_COMMANDS: {sorted(missing_adv)}"
+    assert not missing_avail, f"Missing from _available_commands(): {sorted(missing_avail)}"
+    assert slash_names == advertised_names == available_names
+
+
+def test_unrecognized_slash_command_returns_none():
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    assert acp_agent._execute_slash_command("/not-a-real-command", state) is None
+    assert acp_agent._handle_slash_command("/not-a-real-command", state) is None
+
+
+def test_handle_slash_command_returns_plain_text_string():
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    text = acp_agent._handle_slash_command("/status", state)
+    assert isinstance(text, str)
+    assert "fake-model" in text
+
+
+@pytest.mark.asyncio
+async def test_prompt_emits_text_and_command_card_metadata():
+    acp_agent, state, _fake, conn, _db = make_agent()
+    state.history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+    ]
+
+    response = await acp_agent.prompt(
+        session_id=state.session_id,
+        prompt=[TextContentBlock(type="text", text="/status")],
+    )
+
+    assert response.stop_reason == "end_turn"
+    update, card = _first_card_update(conn)
+    assert isinstance(update.content, TextContentBlock)
+    assert "fake-model" in update.content.text
+    assert_valid_card(card, "status", "gauge")
+    assert card["data"]["model"] == "fake-model"
+    assert card["data"]["messageCount"] == 2
+    assert card["data"]["tokens"] == 1234
+    assert card["data"]["running"] is False
+
+
+# ---- Upgraded existing commands --------------------------------------------
+
+
+def test_context_card_fields():
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    state.history = [
+        {"role": "user", "content": "Explain ACP command cards."},
+        {"role": "assistant", "content": "They attach typed metadata under _meta.clover."},
+    ]
+    outcome = acp_agent._execute_slash_command("/context", state)
+    assert_valid_card(outcome.card, "context", "gauge")
+    data = outcome.card["data"]
+    assert data["messageCount"] == 2
+    assert data["roles"]["user"] == 1
+    assert data["roles"]["assistant"] == 1
+    assert data["windowSize"] == 100_000
+    assert data["thresholdTokens"] == 80_000
+    assert data["usedTokens"] > 0
+    assert "Conversation: 2 messages" in outcome.text
+
+
+def test_compress_card_before_after_counts():
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    state.history = [
+        {"role": "user", "content": "msg 1 " * 20},
+        {"role": "assistant", "content": "msg 2 " * 20},
+        {"role": "user", "content": "msg 3 " * 20},
+    ]
+    outcome = acp_agent._execute_slash_command("/compress", state)
+    assert_valid_card(outcome.card, "compress", "moment")
+    data = outcome.card["data"]
+    assert data["compressed"] is True
+    assert data["beforeMessages"] == 3
+    assert data["afterMessages"] == 1
+    assert data["beforeTokens"] >= data["afterTokens"]
+    assert "3 -> 1 messages" in outcome.text
+
+    state.history.clear()
+    empty = acp_agent._execute_slash_command("/compress", state)
+    assert_valid_card(empty.card, "compress", "moment")
+    assert empty.card["data"]["compressed"] is False
+
+
+def test_skills_and_memory_pending_write_cards(monkeypatch):
+    pending = {
+        "skills": [
+            {"id": "sk1", "skill": "deploy", "action": "create", "summary": "Add deploy steps"}
+        ],
+        "memory": [
+            {"id": "mem1", "payload": {"name": "MEMORY.md", "description": "User prefers concise replies"}}
+        ],
+    }
+
+    wa_mod = _fake_mod(
+        "tools.write_approval",
+        SKILLS="skills",
+        MEMORY="memory",
+        write_approval_enabled=lambda _sub: True,
+        pending_count=lambda sub: len(pending.get(sub, [])),
+        list_pending=lambda sub: pending.get(sub, []),
+    )
+    monkeypatch.setitem(sys.modules, "tools.write_approval", wa_mod)
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.write_approval_commands",
+        _fake_mod(
+            "clover_cli.write_approval_commands",
+            handle_pending_subcommand=lambda sub, args, set_mode_fn=None: f"pending for {sub}",
+        ),
+    )
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+
+    sk = acp_agent._execute_slash_command("/skills pending", state)
+    assert_valid_card(sk.card, "skills", "list")
+    assert sk.card["data"]["pendingCount"] == 1
+    assert sk.card["data"]["pending"][0]["id"] == "sk1"
+    cmds = {a["command"] for a in sk.card["actions"]}
+    assert "/skills approve sk1" in cmds
+    assert "/skills reject sk1" in cmds
+
+    mem = acp_agent._execute_slash_command("/memory pending", state)
+    assert_valid_card(mem.card, "memory", "list")
+    assert mem.card["data"]["pendingCount"] == 1
+    assert mem.card["data"]["pending"][0]["id"] == "mem1"
+    mem_cmds = {a["command"] for a in mem.card["actions"]}
+    assert "/memory approve mem1" in mem_cmds
+    assert "/memory reject mem1" in mem_cmds
+
+
+# ---- New commands & structured card payloads -------------------------------
+
+
+def test_parse_diff_files_unified_and_stat():
+    diff_text = (
+        "diff --git a/foo.py b/foo.py\n"
+        "--- a/foo.py\n"
+        "+++ b/foo.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        "-old\n"
+        "+new1\n"
+        "+new2\n"
+    )
+    files = parse_diff_files(diff=diff_text, untracked=["new_file.txt"])
+    assert files == [
+        {"path": "foo.py", "additions": 2, "deletions": 1, "untracked": False},
+        {"path": "new_file.txt", "additions": 0, "deletions": 0, "untracked": True},
+    ]
+
+    stat_only = " acp_adapter/server.py | 10 ++++++----\n 1 file changed, 6 insertions(+), 4 deletions(-)\n"
+    stat_files = parse_diff_files(stat=stat_only)
+    assert stat_files == [
+        {"path": "acp_adapter/server.py", "additions": 6, "deletions": 4, "untracked": False}
+    ]
+
+
+def test_diff_command_card(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.working_diff",
+        _fake_mod(
+            "tools.working_diff",
+            collect_working_diff=lambda cwd, mode: {
+                "success": True,
+                "stat": " a.py | 3 ++-\n",
+                "diff": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n-x\n+y\n+z\n",
+                "untracked": ["u.py"],
+                "empty": False,
+            },
+        ),
+    )
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    outcome = acp_agent._execute_slash_command("/diff", state)
+    assert_valid_card(outcome.card, "diff", "list")
+    data = outcome.card["data"]
+    assert data["additions"] == 2
+    assert data["deletions"] == 1
+    assert [f["path"] for f in data["files"]] == ["a.py", "u.py"]
+
+
+def test_agents_bg_and_results_cards(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.process_registry",
+        _fake_mod(
+            "tools.process_registry",
+            process_registry=SimpleNamespace(
+                list_sessions=lambda: [
+                    {"session_id": "p1", "command": "pytest -q", "status": "running", "uptime_seconds": 12}
+                ]
+            ),
+        ),
+    )
+    acp_agent, state, _fake, _conn, _db = make_agent()
+
+    bg = acp_agent._execute_slash_command("/bg summarize logs", state)
+    assert_valid_card(bg.card, "bg", "moment")
+    task_id = bg.card["data"]["taskId"]
+    assert task_id and task_id.startswith("bg_")
+
+    # Wait briefly for daemon thread completion
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        with acp_agent._bg_lock:
+            if acp_agent._bg_tasks[task_id]["state"] != "running":
+                break
+        time.sleep(0.02)
+
+    agents = acp_agent._execute_slash_command("/agents", state)
+    assert_valid_card(agents.card, "agents", "list")
+    kinds = {item["kind"] for item in agents.card["data"]["items"]}
+    assert {"session", "background", "process"} <= kinds
+
+    results = acp_agent._execute_slash_command("/results", state)
+    assert_valid_card(results.card, "results", "list")
+    result_ids = {item["id"] for item in results.card["data"]["items"]}
+    assert {task_id, "inbox_1"} <= result_ids
+
+
+def test_rollback_list_and_restore(monkeypatch):
+    cps = [
+        {
+            "hash": "abcdef1234567890",
+            "short_hash": "abcdef12",
+            "timestamp": "2026-12-23T12:00:00Z",
+            "reason": "before edit",
+            "files_changed": 3,
+        }
+    ]
+
+    class FakeCP:
+        def __init__(self, enabled=True):
+            self.enabled = enabled
+
+        def list_checkpoints(self, _cwd):
+            return cps
+
+        def restore(self, _cwd, commit_hash, safe=True):
+            return {"success": True, "hash": commit_hash, "safe": safe}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.config",
+        _fake_mod("clover_cli.config", load_config=lambda: {"checkpoints": {"enabled": True}}),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.checkpoint_manager",
+        _fake_mod(
+            "tools.checkpoint_manager",
+            CheckpointManager=FakeCP,
+            format_checkpoint_list=lambda items, cwd: f"{len(items)} checkpoints in {cwd}",
+        ),
+    )
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    listed = acp_agent._execute_slash_command("/rollback", state)
+    assert_valid_card(listed.card, "rollback", "list")
+    assert listed.card["data"]["checkpoints"][0]["id"] == "abcdef12"
+    assert listed.card["data"]["checkpoints"][0]["filesChanged"] == 3
+
+    restored = acp_agent._execute_slash_command("/rollback 1", state)
+    assert_valid_card(restored.card, "rollback", "list")
+    assert restored.card["data"]["restored"] is True
+    assert restored.card["data"]["restoredId"] == "abcdef12"
+
+
+@pytest.mark.asyncio
+async def test_busy_mode_picker_and_queue_behavior():
+    acp_agent, state, fake, _conn, _db = make_agent()
+    outcome = acp_agent._execute_slash_command("/busy queue", state)
+    assert_valid_card(outcome.card, "busy", "picker")
+    assert outcome.card["data"]["current"] == "queue"
+    assert state.busy_mode == "queue"
+
+    state.is_running = True
+    res = await acp_agent.prompt(
+        session_id=state.session_id,
+        prompt=[TextContentBlock(type="text", text="wait for next turn")],
+    )
+    assert res.stop_reason == "end_turn"
+    assert fake.redirects == []
+    assert state.queued_prompts == ["wait for next turn"]
+
+
+def test_goal_subgoal_heartbeat_loop_cards(monkeypatch):
+    class FakeGoalManager:
+        _store = {}
+
+        def __init__(self, session_id):
+            self.session_id = session_id
+            self.default_max_turns = 10
+            self.state = self._store.get(session_id)
+
+        def set(self, text):
+            self.state = SimpleNamespace(
+                goal=text, status="active", turns_used=1, max_turns=10,
+                last_verdict=None, paused_reason=None, subgoals=[],
+            )
+            self._store[self.session_id] = self.state
+            return self.state
+
+        def pause(self):
+            if not self.state:
+                return None
+            self.state.status = "paused"
+            return self.state
+
+        def resume(self):
+            if not self.state:
+                return None
+            self.state.status = "active"
+            return self.state
+
+        def clear(self):
+            self._store.pop(self.session_id, None)
+            self.state = None
+
+        def has_goal(self):
+            return self.state is not None
+
+        def status_line(self):
+            return f"Goal: {self.state.goal}" if self.state else "No active goal."
+
+        def add_subgoal(self, text):
+            self.state.subgoals.append(text)
+            return text
+
+        def remove_subgoal(self, idx):
+            return self.state.subgoals.pop(idx - 1)
+
+        def clear_subgoals(self):
+            n = len(self.state.subgoals)
+            self.state.subgoals.clear()
+            return n
+
+    class FakeHeartbeatManager:
+        _store = {}
+
+        def __init__(self, session_id):
+            self.session_id = session_id
+            self.state = self._store.get(session_id)
+
+        def set(self, prompt, interval_seconds):
+            self.state = SimpleNamespace(
+                prompt=prompt, interval_seconds=interval_seconds, status="active",
+                created_at=time.time(), last_fired_at=0.0, fire_count=0,
+            )
+            self._store[self.session_id] = self.state
+            return self.state
+
+        def pause(self):
+            return self.state
+
+        def resume(self):
+            return self.state
+
+        def clear(self):
+            return bool(self._store.pop(self.session_id, None))
+
+        def status_line(self):
+            return "Heartbeat active" if self.state else "No heartbeat"
+
+    class FakeLoopManager:
+        def __init__(self, session_id):
+            self.state = SimpleNamespace(
+                prompt="check CI", mode="interval", interval_seconds=300.0,
+                current_delay=300.0, next_due_at=time.time() + 300,
+                status="active", ticks_fired=2, max_ticks=10,
+            )
+
+        def status_line(self):
+            return "Loop active"
+
+    monkeypatch.setitem(sys.modules, "clover_cli.goals", _fake_mod("clover_cli.goals", GoalManager=FakeGoalManager))
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.heartbeat",
+        _fake_mod(
+            "clover_cli.heartbeat",
+            MIN_INTERVAL_SECONDS=60,
+            HeartbeatManager=FakeHeartbeatManager,
+            parse_interval=lambda s: 600 if s == "10m" else None,
+            format_interval=lambda s: f"{int(s)}s",
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.loops",
+        _fake_mod(
+            "clover_cli.loops",
+            LoopManager=FakeLoopManager,
+            format_interval=lambda s: f"{int(s)}s",
+            dispatch_loop_command=lambda mgr, args, route=None: {"output": mgr.status_line(), "created": False},
+        ),
+    )
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+
+    g = acp_agent._execute_slash_command("/goal ship tests", state)
+    assert_valid_card(g.card, "goal", "picker")
+    assert g.card["data"]["goal"] == "ship tests"
+    assert g.card["data"]["turnsUsed"] == 1
+    assert g.follow_up_prompt == "ship tests"
+    assert state.session_id in acp_agent._goal_sessions
+
+    sg = acp_agent._execute_slash_command("/subgoal pass pytest", state)
+    assert_valid_card(sg.card, "subgoal", "list")
+    assert sg.card["data"]["criteria"] == [{"index": 1, "text": "pass pytest"}]
+
+    hb = acp_agent._execute_slash_command("/heartbeat 10m ping", state)
+    assert_valid_card(hb.card, "heartbeat", "picker")
+    assert hb.card["data"]["prompt"] == "ping"
+    assert hb.card["data"]["intervalSeconds"] == 600
+    assert hb.card["data"]["nextRunAt"] is not None
+
+    lp = acp_agent._execute_slash_command("/loop status", state)
+    assert_valid_card(lp.card, "loop", "picker")
+    assert lp.card["data"]["prompt"] == "check CI"
+    assert lp.card["data"]["intervalSeconds"] == 300.0
+    assert lp.card["data"]["nextRunAt"] is not None
+
+
+def test_misc_info_and_control_cards(monkeypatch, tmp_path):
+    paused_state = {"value": None}
+    monkeypatch.setitem(
+        sys.modules,
+        "agent.estop",
+        _fake_mod(
+            "agent.estop",
+            get_state=lambda: paused_state["value"],
+            engage=lambda reason=None: paused_state.__setitem__("value", {"reason": reason}),
+            disengage=lambda: paused_state.__setitem__("value", None) is None,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "agent.curator",
+        _fake_mod(
+            "agent.curator",
+            load_state=lambda: {"paused": False, "run_count": 3, "last_run_at": "2026-12-23", "last_run_summary": "ok"},
+            is_enabled=lambda: True,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.skill_usage",
+        _fake_mod("tools.skill_usage", list_archived_skill_names=lambda: ["old-skill"]),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.slash_exec",
+        _fake_mod(
+            "clover_cli.slash_exec",
+            CommandContext=lambda **kw: SimpleNamespace(**kw),
+            execute_command=lambda name, ctx: SimpleNamespace(
+                text=f"{name} output: running",
+                data=(
+                    {"bundles": [{"slug": "web", "name": "Web", "description": "Web tools", "skills": ["a", "b"]}], "dir": "/b"}
+                    if name == "bundles"
+                    else {"profile": "default", "home": "~/.clover"}
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.codex_runtime_switch",
+        _fake_mod(
+            "clover_cli.codex_runtime_switch",
+            parse_args=lambda a: ("codex_app_server" if a == "on" else None, []),
+            get_current_runtime=lambda cfg: "auto",
+            apply=lambda cfg, val, persist_callback=None: SimpleNamespace(
+                new_value=val or "auto",
+                message="Codex runtime updated",
+                requires_new_session=True,
+                codex_binary_ok=True,
+                codex_version="1.2.3",
+            ),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.config",
+        _fake_mod("clover_cli.config", load_config=lambda: {}, save_config=lambda _c: None),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "agent.insights",
+        _fake_mod(
+            "agent.insights",
+            InsightsEngine=lambda _db: SimpleNamespace(
+                generate=lambda days=30, source=None: {
+                    "overview": {"sessions": 5},
+                    "models": [{"model": "m1", "tokens": 500}],
+                    "activity": {"daily": [{"date": "2026-12-23", "tokens": 500}]},
+                },
+                format_gateway=lambda r: "Insights summary",
+            ),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.kanban",
+        _fake_mod("clover_cli.kanban", run_slash=lambda _a: "Board: main"),
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.kanban_db",
+        list_boards=lambda include_archived=False: [{"name": "main"}],
+        get_current_board=lambda: "main",
+        connect=lambda: SimpleNamespace(close=lambda: None),
+        list_tasks=lambda conn, **kw: [SimpleNamespace(id="t1", title="Fix bug", status="todo", assignee=None)],
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.suggestions_cmd",
+        handle_suggestions_command=lambda args, **kw: "1 suggestion",
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "cron.suggestions",
+        list_pending=lambda: [{"id": "s1", "name": "Daily brief", "schedule_display": "9am"}],
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "clover_cli.blueprint_cmd",
+        handle_blueprint_command=lambda args, **kw: SimpleNamespace(text="Blueprints list", agent_seed=None),
+    )
+    _install_fake_mod(
+        monkeypatch,
+        "cron.blueprint_catalog",
+        CATALOG=[SimpleNamespace(key="morning-brief", title="Morning brief", description="Daily summary", default_schedule="0 8 * * *")],
+        blueprint_form_schema=lambda bp: {"fields": [{"name": "time", "description": "Hour", "required": True}]},
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "clover_cli.debug",
+        _fake_mod(
+            "clover_cli.debug",
+            _GATEWAY_PRIVACY_NOTICE="notice",
+            _best_effort_sweep_expired_pastes=lambda: None,
+            _capture_dump=lambda: "dump",
+            _schedule_auto_delete=lambda urls: None,
+            collect_debug_report=lambda log_lines=200, dump_text="": "report",
+            upload_to_pastebin=lambda r: "https://paste.example/abc",
+        ),
+    )
+    monkeypatch.setattr("clover_constants.get_clover_home", lambda: tmp_path)
+
+    acp_agent, state, _fake, _conn, _db = make_agent(cwd=tmp_path)
+
+    p = acp_agent._execute_slash_command("/pause maintenance", state)
+    assert_valid_card(p.card, "pause", "moment")
+    assert p.card["data"]["paused"] is True
+    assert p.card["data"]["reason"] == "maintenance"
+
+    cur = acp_agent._execute_slash_command("/curator", state)
+    assert_valid_card(cur.card, "curator", "list")
+    assert cur.card["data"]["archivedSkills"] == ["old-skill"]
+
+    eg = acp_agent._execute_slash_command("/egress", state)
+    assert_valid_card(eg.card, "egress", "list")
+    assert eg.card["data"]["proxyState"] == "running"
+
+    bun = acp_agent._execute_slash_command("/bundles", state)
+    assert_valid_card(bun.card, "bundles", "list")
+    assert bun.card["data"]["bundles"][0]["slug"] == "web"
+
+    prof = acp_agent._execute_slash_command("/profile", state)
+    assert_valid_card(prof.card, "profile", "plain")
+    assert prof.card["data"]["profile"] == "default"
+
+    who = acp_agent._execute_slash_command("/whoami", state)
+    assert_valid_card(who.card, "whoami", "plain")
+    assert who.card["data"]["accessLevel"] == "owner"
+
+    cr = acp_agent._execute_slash_command("/codex-runtime on", state)
+    assert_valid_card(cr.card, "codex-runtime", "picker")
+    assert cr.card["data"]["enabled"] is True
+
+    ins = acp_agent._execute_slash_command("/insights 7", state)
+    assert_valid_card(ins.card, "insights", "gauge")
+    assert ins.card["data"]["days"] == 7
+    assert ins.card["data"]["byModel"][0]["model"] == "m1"
+
+    kb = acp_agent._execute_slash_command("/kanban list", state)
+    assert_valid_card(kb.card, "kanban", "list")
+    assert kb.card["data"]["tasks"][0]["id"] == "t1"
+
+    sug = acp_agent._execute_slash_command("/suggestions", state)
+    assert_valid_card(sug.card, "suggestions", "list")
+    assert sug.card["data"]["items"][0]["id"] == "s1"
+
+    bp = acp_agent._execute_slash_command("/blueprint", state)
+    assert_valid_card(bp.card, "blueprint", "list")
+    assert bp.card["data"]["templates"][0]["id"] == "morning-brief"
+
+    dbg = acp_agent._execute_slash_command("/debug", state)
+    assert_valid_card(dbg.card, "debug", "plain")
+    assert dbg.card["data"]["uploaded"] is True
+    assert dbg.card["data"]["links"][0]["url"] == "https://paste.example/abc"
+
+    saved = acp_agent._execute_slash_command("/save json", state)
+    assert_valid_card(saved.card, "save", "plain")
+    saved_path = saved.card["data"]["attachment"]["path"]
+    assert saved_path.endswith(".json")
+    assert json.loads(open(saved_path, encoding="utf-8").read())["session_id"] == state.session_id
+
+
+@pytest.mark.asyncio
+async def test_title_updates_db_and_emits_session_info_update():
+    acp_agent, state, _fake, conn, db = make_agent()
+    res = await acp_agent.prompt(
+        session_id=state.session_id,
+        prompt=[TextContentBlock(type="text", text="/title My Test Chat")],
+    )
+    assert res.stop_reason == "end_turn"
+    assert db.titles[state.session_id] == "My Test Chat"
+    _update, card = _first_card_update(conn)
+    assert_valid_card(card, "title", "plain")
+    assert card["data"]["title"] == "My Test Chat"
+    assert card["data"]["updated"] is True
+    assert any(
+        getattr(u, "session_update", None) == "session_info_update" and getattr(u, "title", None) == "My Test Chat"
+        for _sid, u in conn.updates
+    )
+
+
+def test_model_turn_commands_and_refine_review_council_reload_mcp(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "agent.review_engine",
+        _fake_mod(
+            "agent.review_engine",
+            start_review=lambda agent, snap, args: {"task_id": "rev1"},
+            format_dispatch_note=lambda res: "Review started (rev1)",
+        ),
+    )
+    acp_agent, state, fake, _conn, _db = make_agent()
+    state.history = [{"role": "user", "content": "check this"}]
+
+    plan = acp_agent._execute_slash_command("/plan build auth", state)
+    assert_valid_card(plan.card, "plan", "plain")
+    assert plan.follow_up_prompt
+
+    learn = acp_agent._execute_slash_command("/learn deployment", state)
+    assert_valid_card(learn.card, "learn", "plain")
+    assert learn.follow_up_prompt
+
+    init = acp_agent._execute_slash_command("/init focus on tests", state)
+    assert_valid_card(init.card, "init", "plain")
+    assert init.follow_up_prompt
+
+    moa = acp_agent._execute_slash_command("/moa compare options", state)
+    assert_valid_card(moa.card, "moa", "plain")
+    assert moa.follow_up_prompt
+
+    council = acp_agent._execute_slash_command("/council tabs vs spaces", state)
+    assert_valid_card(council.card, "council", "plain")
+
+    refine = acp_agent._execute_slash_command("/refine focus on style", state)
+    assert_valid_card(refine.card, "refine", "plain")
+    assert refine.card["data"]["state"] == "started"
+    assert len(fake.spawned_reviews) == 1
+
+    review = acp_agent._execute_slash_command("/review check edge cases", state)
+    assert_valid_card(review.card, "review", "plain")
+    assert review.card["data"]["state"] == "running"
+
+    rmcp = acp_agent._execute_slash_command("/reload-mcp", state)
+    assert_valid_card(rmcp.card, "reload-mcp", "plain")
+    assert rmcp.card["data"]["reloaded"] is True

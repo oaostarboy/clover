@@ -9,6 +9,7 @@ import contextvars
 import json
 import logging
 import os
+import threading
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -63,6 +64,16 @@ from acp.schema import (
 )
 
 from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, build_auth_methods, detect_provider
+from acp_adapter.command_cards import (
+    CommandOutcome,
+    build_compress_card,
+    build_context_card,
+    build_pending_writes_card,
+    build_status_card,
+    extract_pending_write_items,
+    make_command_update,
+)
+from acp_adapter.extra_commands import EXTRA_COMMAND_HANDLERS
 from acp_adapter.silence import SilentStreamFilter, filter_final_text
 from acp_adapter.events import (
     _build_plan_update_from_todo_result,
@@ -626,6 +637,39 @@ class CloverACPAgent(acp.Agent):
         "connect": "Connect Gmail, Outlook, calendars, Slack, Notion and more",
         "update": "Update Clover to the latest version",
         "repair": "Check and fix a broken install",
+        "agents": "List active agents and running tasks",
+        "bg": "Run a prompt in a separate background session",
+        "blueprint": "List or run automation blueprints",
+        "bundles": "List installed skill bundles",
+        "busy": "Set how messages behave while a turn is running",
+        "codex-runtime": "Show or toggle the Codex app-server runtime",
+        "council": "Run a multi-perspective council review",
+        "curator": "Show skill curator status and archived skills",
+        "debug": "Collect a debug report and shareable links",
+        "diff": "Show working directory or session git changes",
+        "egress": "Show Docker egress proxy status",
+        "goal": "Show or manage the active session goal",
+        "heartbeat": "Show or manage the session heartbeat timer",
+        "init": "Generate or update AGENTS.md from a repo scan",
+        "insights": "Show usage insights and analytics",
+        "kanban": "List or manage kanban boards and tasks",
+        "learn": "Learn a reusable skill from your request",
+        "loop": "Show or manage a recurring session loop",
+        "memory": "Review pending memory writes",
+        "moa": "Run a prompt through Mixture of Agents",
+        "pause": "Pause or resume new work globally",
+        "plan": "Draft a saved implementation plan without executing",
+        "profile": "Show the active profile name and home directory",
+        "refine": "Run a memory and skill refinement review",
+        "reload-mcp": "Reconnect MCP servers and refresh tools",
+        "results": "List or view background task results",
+        "review": "Spawn an independent reviewer subagent",
+        "rollback": "List or restore filesystem checkpoints",
+        "save": "Export the current session to a file",
+        "subgoal": "Show or edit criteria on the active goal",
+        "suggestions": "Review pending automation suggestions",
+        "title": "Show or set the current session title",
+        "whoami": "Show your access level and scope",
     }
 
     _ADVERTISED_COMMANDS = (
@@ -683,6 +727,39 @@ class CloverACPAgent(acp.Agent):
         {"name": "connect", "description": "Connect Gmail, Outlook, calendars, Slack, Notion and more", "input_hint": "gmail, outlook, or your email address"},
         {"name": "update", "description": "Update Clover to the latest version", "input_hint": "check to only run the pre-check"},
         {"name": "repair", "description": "Check and fix a broken install"},
+        {"name": "agents", "description": "List active agents and running tasks"},
+        {"name": "bg", "description": "Run a prompt in a separate background session", "input_hint": "prompt to run in background"},
+        {"name": "blueprint", "description": "List or run automation blueprints", "input_hint": "blueprint name and options"},
+        {"name": "bundles", "description": "List installed skill bundles"},
+        {"name": "busy", "description": "Set how messages behave while a turn is running", "input_hint": "queue, steer, or interrupt"},
+        {"name": "codex-runtime", "description": "Show or toggle the Codex app-server runtime", "input_hint": "auto, codex_app_server, on, or off"},
+        {"name": "council", "description": "Run a multi-perspective council review", "input_hint": "question for the council"},
+        {"name": "curator", "description": "Show skill curator status and archived skills"},
+        {"name": "debug", "description": "Collect a debug report and shareable links"},
+        {"name": "diff", "description": "Show working directory or session git changes", "input_hint": "staged, all, session, or --stat"},
+        {"name": "egress", "description": "Show Docker egress proxy status"},
+        {"name": "goal", "description": "Show or manage the active session goal", "input_hint": "goal text, status, pause, resume, or clear"},
+        {"name": "heartbeat", "description": "Show or manage the session heartbeat timer", "input_hint": "<interval> <prompt>, status, pause, resume, or clear"},
+        {"name": "init", "description": "Generate or update AGENTS.md from a repo scan", "input_hint": "optional instructions"},
+        {"name": "insights", "description": "Show usage insights and analytics", "input_hint": "number of days (default 30)"},
+        {"name": "kanban", "description": "List or manage kanban boards and tasks", "input_hint": "list, create, show, or subcommand"},
+        {"name": "learn", "description": "Learn a reusable skill from your request", "input_hint": "what to learn"},
+        {"name": "loop", "description": "Show or manage a recurring session loop", "input_hint": "<interval> <prompt>, status, pause, resume, or clear"},
+        {"name": "memory", "description": "Review pending memory writes", "input_hint": "pending, approve <id>, reject <id>, or approval on|off"},
+        {"name": "moa", "description": "Run a prompt through Mixture of Agents", "input_hint": "prompt to run"},
+        {"name": "pause", "description": "Pause or resume new work globally", "input_hint": "optional reason, or off to resume"},
+        {"name": "plan", "description": "Draft a saved implementation plan without executing", "input_hint": "task to plan"},
+        {"name": "profile", "description": "Show the active profile name and home directory"},
+        {"name": "refine", "description": "Run a memory and skill refinement review", "input_hint": "optional focus"},
+        {"name": "reload-mcp", "description": "Reconnect MCP servers and refresh tools"},
+        {"name": "results", "description": "List or view background task results", "input_hint": "optional result id"},
+        {"name": "review", "description": "Spawn an independent reviewer subagent", "input_hint": "optional review instructions"},
+        {"name": "rollback", "description": "List or restore filesystem checkpoints", "input_hint": "checkpoint number or hash"},
+        {"name": "save", "description": "Export the current session to a file", "input_hint": "json, md, or html [filename] [redact]"},
+        {"name": "subgoal", "description": "Show or edit criteria on the active goal", "input_hint": "criterion, list, remove <n>, or clear"},
+        {"name": "suggestions", "description": "Review pending automation suggestions", "input_hint": "accept <id> or dismiss <id>"},
+        {"name": "title", "description": "Show or set the current session title", "input_hint": "new session title"},
+        {"name": "whoami", "description": "Show your access level and scope"},
     )
 
     # Aliases typed in chat that map onto an advertised command.
@@ -719,6 +796,11 @@ class CloverACPAgent(acp.Agent):
         # Turn accounting for the post-update reload watcher (reload_watch.py).
         self._active_turns = 0
         self.reload_wake: Optional[asyncio.Event] = None
+        # In-process background tasks started via ACP /bg.
+        self._bg_tasks: dict[str, dict[str, Any]] = {}
+        self._bg_lock = threading.Lock()
+        # Sessions with an active /goal loop (avoids DB lookups on normal turns).
+        self._goal_sessions: set[str] = set()
 
     def turn_started(self) -> None:
         self._active_turns += 1
@@ -2043,12 +2125,19 @@ class CloverACPAgent(acp.Agent):
                     prompt=[TextContentBlock(type="text", text=retry_text)],
                     session_id=session_id,
                 )
-            response_text = self._handle_slash_command(user_text, state)
-            if response_text is not None:
+            outcome = self._execute_slash_command(user_text, state)
+            if outcome is not None:
                 if self._conn:
-                    update = acp.update_agent_message_text(response_text)
+                    update = make_command_update(outcome.text, outcome.card)
                     await self._conn.session_update(session_id, update)
+                    if outcome.session_info_changed:
+                        await self._send_session_info_update(session_id)
                     await self._send_usage_update(state)
+                if outcome.follow_up_prompt:
+                    return await self.prompt(
+                        prompt=[TextContentBlock(type="text", text=outcome.follow_up_prompt)],
+                        session_id=session_id,
+                    )
                 return PromptResponse(stop_reason="end_turn")
 
         # If the client sends another regular text prompt while this ACP session
@@ -2058,8 +2147,19 @@ class CloverACPAgent(acp.Agent):
         queued_depth: int | None = None
         with state.runtime_lock:
             if state.is_running:
+                busy_mode = str(getattr(state, "busy_mode", "steer") or "steer")
+                if busy_mode == "interrupt" and state.cancel_event:
+                    try:
+                        request_hard_interrupt(state.agent)
+                    except Exception:
+                        logger.debug(
+                            "ACP busy_mode=interrupt failed for %s",
+                            session_id,
+                            exc_info=True,
+                        )
                 if (
-                    text_only_prompt
+                    busy_mode != "queue"
+                    and text_only_prompt
                     and isinstance(user_content, str)
                     and getattr(
                         state.agent,
@@ -2379,6 +2479,28 @@ class CloverACPAgent(acp.Agent):
             state.is_running = False
             state.current_prompt_text = ""
 
+        if session_id in self._goal_sessions and not cancelled:
+            try:
+                from clover_cli.goals import GoalManager
+
+                goal_mgr = GoalManager(session_id)
+                if goal_mgr.is_active():
+                    decision = await asyncio.to_thread(
+                        goal_mgr.evaluate_after_turn,
+                        final_response or "",
+                    )
+                    if isinstance(decision, dict) and decision.get("continue"):
+                        cont_prompt = goal_mgr.next_continuation_prompt()
+                        if cont_prompt:
+                            with state.runtime_lock:
+                                state.queued_prompts.append(cont_prompt)
+                    else:
+                        self._goal_sessions.discard(session_id)
+                else:
+                    self._goal_sessions.discard(session_id)
+            except Exception:
+                logger.debug("ACP goal continuation check failed for %s", session_id, exc_info=True)
+
         while True:
             with state.runtime_lock:
                 if not state.queued_prompts:
@@ -2456,8 +2578,8 @@ class CloverACPAgent(acp.Agent):
             asyncio.create_task, self._send_available_commands_update(session_id)
         )
 
-    def _handle_slash_command(self, text: str, state: SessionState) -> str | None:
-        """Dispatch a slash command and return the response text.
+    def _execute_slash_command(self, text: str, state: SessionState) -> CommandOutcome | None:
+        """Dispatch a slash command and return a :class:`CommandOutcome`.
 
         Returns ``None`` for unrecognized commands so they fall through
         to the LLM (the user may have typed ``/something`` as prose).
@@ -2490,7 +2612,8 @@ class CloverACPAgent(acp.Agent):
             "version": self._cmd_version,
         }.get(cmd)
 
-        if handler is None:
+        extra_handler = EXTRA_COMMAND_HANDLERS.get(cmd) if handler is None else None
+        if handler is None and extra_handler is None:
             return None  # not a known command — let the LLM handle it
 
         # Slash handlers run on the event-loop thread, OUTSIDE the per-turn
@@ -2502,20 +2625,33 @@ class CloverACPAgent(acp.Agent):
         # even though the turn itself is pinned. Pin inside a fresh context so
         # the write can't leak into other concurrent ACP sessions and needs no
         # teardown.
-        def _dispatch() -> str | None:
+        def _dispatch() -> CommandOutcome:
             try:
                 from agent.runtime_cwd import set_session_cwd
 
                 set_session_cwd(state.cwd)
             except Exception:
                 logger.debug("Could not pin ACP session cwd for slash command", exc_info=True)
-            return handler(args, state)
+            result = extra_handler(self, args, state) if extra_handler is not None else handler(args, state)
+            if isinstance(result, CommandOutcome):
+                return result
+            return CommandOutcome(text=str(result))
 
         try:
             return contextvars.copy_context().run(_dispatch)
         except Exception as e:
             logger.error("Slash command /%s error: %s", cmd, e, exc_info=True)
-            return f"Error executing /{cmd}: {e}"
+            return CommandOutcome(text=f"Error executing /{cmd}: {e}")
+
+    def _handle_slash_command(self, text: str, state: SessionState) -> str | None:
+        """Dispatch a slash command and return the plain-text response.
+
+        Backward-compatible wrapper around :meth:`_execute_slash_command`.
+        Returns ``None`` for unrecognized commands so they fall through
+        to the LLM (the user may have typed ``/something`` as prose).
+        """
+        outcome = self._execute_slash_command(text, state)
+        return outcome.text if outcome is not None else None
 
     def _cmd_help(self, args: str, state: SessionState) -> str:
         lines = ["Available commands:", ""]
@@ -2665,7 +2801,17 @@ class CloverACPAgent(acp.Agent):
         else:
             lines.append("Tip: run /compress to compress manually before the threshold.")
 
-        return "\n".join(lines)
+        card = build_context_card(
+            message_count=n_messages,
+            roles=roles,
+            model=model,
+            provider=provider,
+            used_tokens=approx_tokens,
+            window_size=context_length,
+            threshold_tokens=threshold_tokens,
+            compression_enabled=getattr(agent, "compression_enabled", True) is not False,
+        )
+        return CommandOutcome(text="\n".join(lines), card=card)
 
     def _cmd_reset(self, args: str, state: SessionState) -> str:
         state.history.clear()
@@ -2683,16 +2829,36 @@ class CloverACPAgent(acp.Agent):
             return "Conversation history cleared. Agent session state reset failed; see logs."
         return "Conversation history cleared."
 
-    def _cmd_compress(self, args: str, state: SessionState) -> str:
+    def _cmd_compress(self, args: str, state: SessionState) -> CommandOutcome:
         if not state.history:
-            return "Nothing to compress — conversation is empty."
+            return CommandOutcome(
+                text="Nothing to compress — conversation is empty.",
+                card=build_compress_card(
+                    before_messages=0,
+                    after_messages=0,
+                    before_tokens=0,
+                    after_tokens=0,
+                    compressed=False,
+                ),
+            )
         try:
             agent = state.agent
             # No compression_enabled gate: the flag disables *automatic*
             # compaction only; manual /compress must keep working (matches
             # the CLI /compress and gateway handlers).
             if not hasattr(agent, "_compress_context"):
-                return "Context compression not available for this agent."
+                msg = "Context compression not available for this agent."
+                return CommandOutcome(
+                    text=msg,
+                    card=build_compress_card(
+                        before_messages=len(state.history),
+                        after_messages=len(state.history),
+                        before_tokens=0,
+                        after_tokens=0,
+                        compressed=False,
+                        error=msg,
+                    ),
+                )
 
             from agent.model_metadata import estimate_request_tokens_rough
 
@@ -2731,12 +2897,32 @@ class CloverACPAgent(acp.Agent):
                 system_prompt=_sys_prompt_after,
                 tools=_tools_after,
             )
-            return (
-                f"Context compressed: {original_count} -> {new_count} messages\n"
-                f"~{approx_tokens:,} -> ~{new_tokens:,} tokens"
+            return CommandOutcome(
+                text=(
+                    f"Context compressed: {original_count} -> {new_count} messages\n"
+                    f"~{approx_tokens:,} -> ~{new_tokens:,} tokens"
+                ),
+                card=build_compress_card(
+                    before_messages=original_count,
+                    after_messages=new_count,
+                    before_tokens=approx_tokens,
+                    after_tokens=new_tokens,
+                    compressed=True,
+                ),
             )
         except Exception as e:
-            return f"Compression failed: {e}"
+            msg = f"Compression failed: {e}"
+            return CommandOutcome(
+                text=msg,
+                card=build_compress_card(
+                    before_messages=len(state.history),
+                    after_messages=len(state.history),
+                    before_tokens=0,
+                    after_tokens=0,
+                    compressed=False,
+                    error=msg,
+                ),
+            )
 
     def _cmd_steer(self, args: str, state: SessionState) -> str:
         steer_text = args.strip()
@@ -2792,16 +2978,17 @@ class CloverACPAgent(acp.Agent):
 
         return execute_command("connect", CommandContext(surface="app", args=args)).text
 
-    def _cmd_status(self, args: str, state: SessionState) -> str:
+    def _cmd_status(self, args: str, state: SessionState) -> CommandOutcome:
         agent = state.agent
         provider = getattr(agent, "provider", None) or "unknown"
+        model = state.model or getattr(agent, "model", "") or "default"
         with state.runtime_lock:
             queued = len(state.queued_prompts)
         user_turns = sum(1 for m in state.history if m.get("role") == "user")
         lines = [
             f"Clover v{CLOVER_VERSION}",
             f"Session: {state.session_id}",
-            f"Model: {state.model or getattr(agent, 'model', '') or 'default'} ({provider})",
+            f"Model: {model} ({provider})",
             f"Working directory: {state.cwd}",
             f"Messages: {len(state.history)} ({user_turns} from you)",
             f"Running: {'yes' if state.is_running else 'no'}; queued: {queued}",
@@ -2809,7 +2996,19 @@ class CloverACPAgent(acp.Agent):
         total = getattr(agent, "session_total_tokens", None)
         if isinstance(total, int) and total:
             lines.append(f"Tokens this session: {total:,}")
-        return "\n".join(lines)
+        card = build_status_card(
+            version=str(CLOVER_VERSION),
+            session_id=state.session_id,
+            model=str(model),
+            provider=str(provider),
+            cwd=str(state.cwd),
+            message_count=len(state.history),
+            user_turns=user_turns,
+            running=bool(state.is_running),
+            queued=queued,
+            tokens=total if isinstance(total, int) else None,
+        )
+        return CommandOutcome(text="\n".join(lines), card=card)
 
     def _cmd_usage(self, args: str, state: SessionState) -> str:
         from agent.account_usage import fetch_account_usage, render_account_usage_lines
@@ -2952,11 +3151,19 @@ class CloverACPAgent(acp.Agent):
             return t("gateway.reasoning.set_global", effort=value)
         return t("gateway.reasoning.set_session", effort=value)
 
-    def _cmd_skills(self, args: str, state: SessionState) -> str:
+    def _cmd_skills(self, args: str, state: SessionState) -> CommandOutcome:
         from clover_cli.chat_commands import skills_review
         from clover_cli.config import get_config_path
 
-        return skills_review(args, get_config_path())
+        text = skills_review(args, get_config_path())
+        enabled, pending = extract_pending_write_items("skills")
+        card = build_pending_writes_card(
+            "skills",
+            title="Skill changes",
+            approval_enabled=enabled,
+            pending=pending,
+        )
+        return CommandOutcome(text=text, card=card)
 
     def _cmd_reload_skills(self, args: str, state: SessionState) -> str:
         from clover_cli.chat_commands import reload_skills_report
