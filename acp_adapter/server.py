@@ -1402,7 +1402,7 @@ class CloverACPAgent(acp.Agent):
 
         clover_meta: dict = {}
         if self._helper_jobs:
-            clover_meta["helperJobs"] = 1
+            clover_meta.update(helperJobs=1, stopHelper=1)
         if acp_room_mode():
             # Confirms room mode to the host: it refuses a room charm whose
             # agent doesn't name the one folder it is locked to.
