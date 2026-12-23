@@ -235,7 +235,8 @@ def test_child_todo_tool_result_ticks_the_checklist_through_the_real_relay():
     cb("tool.completed", "todo", None, None, duration=0.1, is_error=False, result=todo_result)
     card = ac.card_for([_receipt()])
     assert card.render().splitlines()[1:3] == ["\U0001f340 found the bugs", "\U0001f504 writing the fix"]
-    assert "subagent.todo" not in seen, "the todo relay stays in-process"
+    # The todo list is also relayed up (host jobs card), before the tool outcome.
+    assert seen.index("subagent.todo") < seen.index("subagent.tool_done")
 
     cb("subagent.complete", preview="done", status="completed", outcome="done", summary="All good.")
     assert card.finished and card.render().startswith("\U0001f340 ")
