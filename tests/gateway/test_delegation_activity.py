@@ -246,11 +246,12 @@ def test_title_priority_title_then_work_then_goal():
     assert derive_task_title("", explicit=None) == "Untitled task"
 
 
-def test_delegate_title_schema_nudges_model_to_always_pass_it():
+def test_delegate_title_schema_makes_the_model_always_pass_it():
     from tools.delegate_tool import DELEGATE_TASK_SCHEMA
 
-    desc = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]["properties"]["title"]["description"]
-    assert "ALWAYS" in desc
+    task = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]
+    assert "title" in task["required"]
+    assert "Never copy the goal" in task["properties"]["title"]["description"]
 
 
 # ---------------------------------------------------------------------------
