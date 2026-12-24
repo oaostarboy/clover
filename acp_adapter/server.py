@@ -834,7 +834,8 @@ class CloverACPAgent(acp.Agent):
                 and not (first_turn and self._is_goal_text(state, text))
             ]
             # A stopped goal turn must not come back with the next message.
-            if state.interrupted_prompt_text.startswith(GOAL_CONTINUATION_PREFIX):
+            stopped = state.interrupted_prompt_text
+            if stopped.startswith(GOAL_CONTINUATION_PREFIX) or self._is_goal_text(state, stopped):
                 state.interrupted_prompt_text = ""
 
     def _is_stale_goal_turn(self, session_id: str, text: str) -> bool:

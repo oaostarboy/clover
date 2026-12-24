@@ -559,3 +559,35 @@ async def test_sentences_that_start_like_a_command_are_goals(chat, text):
     out = chat.slash(f"/goal {text}")
     assert out.follow_up_prompt == text
     assert chat.goal.state.goal == text
+
+
+# -- Stop in the first goal turn ---------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleared", [False, True])
+async def test_stopped_first_goal_turn_does_not_come_back(chat, cleared):
+    loop = asyncio.get_running_loop()
+
+    def stop():
+        if cleared:
+            chat.slash("/goal clear")
+        asyncio.run_coroutine_threadsafe(chat.server.cancel(chat.id), loop).result(10)
+
+    chat.agent.during[1] = stop
+    await chat.send("/goal ship it")
+    await chat.send("hello")
+    assert chat.agent.runs == ["ship it", "hello"]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_message_of_the_user_still_comes_back(chat):
+    loop = asyncio.get_running_loop()
+    chat.slash("/goal ship it")
+    chat.agent.during[1] = lambda: asyncio.run_coroutine_threadsafe(
+        chat.server.cancel(chat.id), loop,
+    ).result(10)
+    await chat.send("look at a.txt")
+    await chat.send("no, b.txt")
+    assert chat.agent.runs[1].startswith("look at a.txt")
+    assert chat.agent.runs[1].endswith("no, b.txt")
