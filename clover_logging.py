@@ -70,6 +70,7 @@ else:
 
 
 from clover_constants import get_config_path, get_clover_home
+from tools.no_tools import no_tools_mode, withhold
 
 # Sentinel to track whether setup_logging() has already run.  The function
 # is idempotent — calling it twice is safe but the second call is a no-op
@@ -201,6 +202,8 @@ def _install_session_record_factory() -> None:
         record = current_factory(*args, **kwargs)
         sid = getattr(_session_context, "session_id", None)
         record.session_tag = f" [{sid}]" if sid else ""  # type: ignore[attr-defined]
+        if no_tools_mode():
+            withhold(record)
         return record
 
     _session_record_factory._clover_session_injector = True  # type: ignore[attr-defined]

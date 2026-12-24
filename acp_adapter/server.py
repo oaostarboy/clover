@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tools.no_tools import OwnToolsError, error_data, no_tools_mode
+from tools.no_tools import OwnToolsError, SignedOutError, error_data, no_tools_mode
 import asyncio
 from datetime import datetime, timezone
 import base64
@@ -1616,6 +1616,8 @@ class CloverACPAgent(acp.Agent):
             clover_meta["noTools"] = True
             # This session takes pictures, saves nothing and fails with a category (Windwaker needs all three).
             clover_meta["noToolsPictures"] = True
+            # ``session/new`` takes the client's rules in ``_meta.clover.systemPrompt``, apart from the prompt.
+            clover_meta["noToolsRules"] = True
         if acp_room_mode():
             # Confirms room mode to the host: it refuses a room charm whose
             # agent doesn't name the one folder it is locked to.
@@ -1949,6 +1951,12 @@ class CloverACPAgent(acp.Agent):
             state = self.session_manager.create_session(cwd=cwd)
         except OwnToolsError as exc:
             raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
+        except SignedOutError as exc:
+            raise acp.RequestError(-32603, str(exc), error_data("auth")) from exc
+        # The router spreads ``_meta`` into the arguments.
+        rules = (kwargs.get("clover") or {}).get("systemPrompt")
+        if no_tools_mode() and isinstance(rules, str):
+            state.agent.ephemeral_system_prompt = rules
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("New session %s (cwd=%s)", state.session_id, cwd)
@@ -2204,10 +2212,10 @@ class CloverACPAgent(acp.Agent):
         user_text = _extract_text(prompt).strip()
         user_content = _content_blocks_to_openai_user_content(prompt)
         text_only_prompt = all(isinstance(block, TextContentBlock) for block in prompt)
-        if (
-            no_tools_mode()
-            and any(isinstance(block, ImageContentBlock) for block in prompt)
-            and not state.agent._model_supports_vision()
+        pictures = [block for block in prompt if isinstance(block, ImageContentBlock)] if no_tools_mode() else []
+        if pictures and (
+            any(_image_block_to_openai_part(block) is None for block in pictures)
+            or not state.agent._model_supports_vision()
         ):
             # Otherwise another model would describe the pictures, or they would be left out.
             raise acp.RequestError(-32602, "this model cannot see pictures", {"errorKind": "no_images"})
@@ -2639,7 +2647,10 @@ class CloverACPAgent(acp.Agent):
 
             CompletionBroker.settle(completion, delivered=True)
 
-        if no_tools_mode() and result.get("failed"):
+        # A turn that broke off can say only ``partial`` or ``error``, with the engine's own sentence as the reply.
+        broke_off = any(result.get(key) for key in ("failed", "partial", "error")) or result.get("completed") is False
+        stopped = state.cancel_event and state.cancel_event.is_set()
+        if no_tools_mode() and broke_off and not stopped:
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
@@ -3651,6 +3662,7 @@ class CloverACPAgent(acp.Agent):
             provider_changed = bool(current_provider and requested_provider != current_provider)
             current_base_url = None if provider_changed else getattr(state.agent, "base_url", None)
             current_api_mode = None if provider_changed else getattr(state.agent, "api_mode", None)
+            rules = getattr(state.agent, "ephemeral_system_prompt", None)
             try:
                 state.agent = self.session_manager._make_agent(
                     session_id=session_id,
@@ -3662,6 +3674,10 @@ class CloverACPAgent(acp.Agent):
                 )
             except OwnToolsError as exc:
                 raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
+            except SignedOutError as exc:
+                raise acp.RequestError(-32603, str(exc), error_data("auth")) from exc
+            if no_tools_mode():
+                state.agent.ephemeral_system_prompt = rules
             self._apply_session_mcp_toolsets(state, reason="model switch")
             self.session_manager.save_session(session_id)
             logger.info(

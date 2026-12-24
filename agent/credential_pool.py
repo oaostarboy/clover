@@ -423,6 +423,11 @@ def _normalize_error_context(error_context: Optional[Dict[str, Any]]) -> Dict[st
             parsed_reset_at = time.time() + retry_delay_seconds
     if parsed_reset_at is not None:
         normalized["reset_at"] = parsed_reset_at
+    from tools.no_tools import no_tools_mode
+
+    if no_tools_mode():
+        # Saved with the login, and it can quote what was sent.
+        normalized.pop("message", None)
     return normalized
 
 

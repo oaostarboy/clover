@@ -7228,6 +7228,10 @@ class AIAgent:
     def _preprocess_anthropic_content(self, content: Any, role: str) -> Any:
         if not self._content_has_image_parts(content):
             return content
+        from tools.no_tools import PictureNotSeen, no_tools_mode
+
+        if no_tools_mode():
+            raise PictureNotSeen("this model cannot see pictures")
 
         text_parts: List[str] = []
         image_notes: List[str] = []

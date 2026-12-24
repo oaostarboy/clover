@@ -8,7 +8,7 @@ history.
 """
 from __future__ import annotations
 
-from tools.no_tools import OwnToolsError, no_tools_mode
+from tools.no_tools import OwnToolsError, SignedOutError, no_tools_mode
 from clover_constants import get_clover_home
 
 import copy
@@ -714,7 +714,9 @@ class SessionManager:
                     "args": list(runtime.get("args") or []),
                 }
             )
-        except Exception:
+        except Exception as exc:
+            if no_tools:
+                raise SignedOutError("this model's provider is signed out") from exc
             logger.debug("ACP session falling back to default provider resolution", exc_info=True)
 
         _register_task_cwd(session_id, cwd)
@@ -747,9 +749,11 @@ class SessionManager:
         if no_tools:
             # An external agent runtime (Codex app-server, an ACP subprocess)
             # brings its own tools, which nothing here can take away.
+            from clover_cli.auth_external_process import is_external_process_provider
+
             if (
                 getattr(agent, "api_mode", None) == "codex_app_server"
-                or getattr(agent, "provider", None) == "copilot-acp"
+                or is_external_process_provider(getattr(agent, "provider", None) or "")
                 or str(getattr(agent, "base_url", "") or "").startswith("acp")
             ):
                 raise OwnToolsError("this model runs through an agent with its own tools")
@@ -757,11 +761,13 @@ class SessionManager:
             agent._persist_disabled = True
             agent._fallback_chain = []
             agent._fallback_model = None
+            # Its diagnostics can quote what was sent, and stderr may be kept.
+            agent.suppress_status_output = True
         # Codex app-server sessions are spawned lazily on the first turn. Stamp
         # the ACP workspace onto the agent so the Codex runtime starts from the
         # editor/session cwd instead of the Clover daemon's process cwd.
         agent.session_cwd = cwd
         # ACP stdio transport requires stdout to remain protocol-only JSON-RPC.
         # Route any incidental human-readable agent output to stderr instead.
-        agent._print_fn = _acp_stderr_print
+        agent._print_fn = (lambda *args, **kwargs: None) if no_tools else _acp_stderr_print
         return agent

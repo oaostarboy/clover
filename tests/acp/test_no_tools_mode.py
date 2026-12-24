@@ -96,7 +96,7 @@ async def test_initialize_confirms_no_tools(monkeypatch):
     agent._helper_jobs = False
     monkeypatch.setenv("CLOVER_ACP_NO_TOOLS", "1")
     resp = await CloverACPAgent.initialize(agent, protocol_version=1)
-    assert resp.agent_capabilities.field_meta == {"clover": {"noTools": True, "noToolsPictures": True}}
+    assert resp.agent_capabilities.field_meta == {"clover": {"noTools": True, "noToolsPictures": True, "noToolsRules": True}}
     monkeypatch.delenv("CLOVER_ACP_NO_TOOLS")
     resp = await CloverACPAgent.initialize(agent, protocol_version=1)
     assert "noTools" not in (resp.agent_capabilities.field_meta or {}).get("clover", {})
@@ -125,7 +125,7 @@ async def _session(patched, tmp_path, **agent_attrs):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason, kind", [
-    ("auth", "authentication_failed"), ("billing", "billing_error"), ("rate_limit", "rate_limit"), (None, "failed"),
+    ("auth", "authentication_failed"), ("no_images", "no_images"), ("billing", "billing_error"), ("rate_limit", "rate_limit"), (None, "failed"),
 ])
 async def test_a_failed_turn_is_an_error_not_a_reply(patched, tmp_path, caplog, reason, kind):  # noqa: F811
     import acp
@@ -176,3 +176,113 @@ def test_nothing_sent_is_dumped(monkeypatch):
     monkeypatch.setenv("CLOVER_ACP_NO_TOOLS", "1")
     agent = SimpleNamespace()  # Reading anything off it would fail
     assert dump_api_request_debug(agent, {"messages": []}, reason="x") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [{"partial": True}, {"error": "x"}, {"completed": False},
+                                    {"completed": False, "interrupted": True}])
+async def test_a_cut_off_turn_is_an_error_not_a_reply(patched, tmp_path, broken):  # noqa: F811
+    import acp
+
+    cut = {"final_response": "Response truncated", "messages": [], **broken}
+    server, sid = await _session(patched, tmp_path, run_conversation=lambda *a, **kw: cut)
+    with pytest.raises(acp.RequestError) as error:
+        await server.prompt(prompt=[_text()], session_id=sid)
+    assert error.value.data == {"errorKind": "failed"}
+
+
+@pytest.mark.asyncio
+async def test_a_picture_without_data_is_not_left_out(patched, tmp_path):  # noqa: F811
+    import acp
+    from acp.schema import ImageContentBlock
+
+    server, sid = await _session(
+        patched, tmp_path, _model_supports_vision=lambda: True, run_conversation=lambda *a, **kw: pytest.fail("asked"),
+    )
+    with pytest.raises(acp.RequestError) as error:
+        await server.prompt(prompt=[ImageContentBlock(type="image", data="", mime_type="image/png"), _text()], session_id=sid)
+    assert error.value.data == {"errorKind": "no_images"}
+
+
+@pytest.mark.asyncio
+async def test_rules_are_kept_apart_from_the_prompt(patched, tmp_path):  # noqa: F811
+    server, _ = await _session(patched, tmp_path)
+    server._conn = None
+    patched.setattr(server, "_build_model_state", lambda state: None)
+    patched.setattr(server, "_session_modes", lambda state: None)
+    rules = {"clover": {"systemPrompt": "Choose the next click."}}  # what the router passes of ``_meta``
+    sid = (await server.new_session(cwd=str(tmp_path), **rules)).session_id
+    state = server.session_manager.get_session(sid)
+    assert state.agent.ephemeral_system_prompt == "Choose the next click."
+    patched.setattr(server, "_resolve_model_selection", lambda model, current: (current, model))
+    patched.setattr(server, "_apply_session_mcp_toolsets", lambda *a, **kw: None)
+    await server.set_session_model("another", sid)
+    assert state.agent.ephemeral_system_prompt == "Choose the next click."
+    patched.delenv("CLOVER_ACP_NO_TOOLS")
+    sid = (await server.new_session(cwd=str(tmp_path), **rules)).session_id
+    agent = server.session_manager.get_session(sid).agent
+    assert not getattr(agent, "ephemeral_system_prompt", None), "a normal chat takes no rules this way"
+
+
+def test_any_external_process_provider_is_refused(patched):  # noqa: F811
+    from tools.no_tools import OwnToolsError
+
+    class Plugin(FakeAgent):
+        provider = "some-plugin-cli"
+
+    patched.setattr("run_agent.AIAgent", Plugin)
+    patched.setattr(
+        "clover_cli.auth_external_process.plugin_process_profile",
+        lambda name: SimpleNamespace() if name == "some-plugin-cli" else None,
+    )
+    patched.delenv("CLOVER_ACP_NO_TOOLS", raising=False)
+    SessionManager(db=None).create_session(cwd="/tmp/p")
+    patched.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    with pytest.raises(OwnToolsError):
+        SessionManager(db=None).create_session(cwd="/tmp/p")
+
+
+@pytest.mark.asyncio
+async def test_a_provider_that_is_signed_out_is_not_swapped_for_another(patched):  # noqa: F811
+    import acp
+    from acp_adapter.server import CloverACPAgent
+
+    def signed_out(requested=None):
+        raise RuntimeError("no login")
+
+    patched.setattr("clover_cli.runtime_provider.resolve_runtime_provider", signed_out)
+    patched.delenv("CLOVER_ACP_NO_TOOLS", raising=False)
+    SessionManager(db=None).create_session(cwd="/tmp/p")
+    patched.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    with pytest.raises(acp.RequestError) as error:
+        await CloverACPAgent(session_manager=SessionManager()).new_session(cwd="/tmp/p")
+    assert error.value.data == {"errorKind": "authentication_failed"}
+
+
+def test_nothing_is_printed_or_traced(patched, tmp_path):  # noqa: F811
+    from agent import moa_trace
+
+    patched.setenv("CLOVER_HOME", str(tmp_path))
+    patched.setattr("clover_cli.config.load_config", lambda: {"moa": {"save_traces": True}})
+    turn = dict(
+        session_id="s", preset_name="p", reference_outputs=[], aggregator_label="a", aggregator_model="m",
+        aggregator_provider="p", aggregator_temperature=None, aggregator_output="x", aggregator_streamed=False,
+        aggregator_input_messages=[{"role": "user", "content": "PRIVATEWORDS"}],
+    )
+    patched.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    assert SessionManager(db=None).create_session(cwd="/tmp/p").agent.suppress_status_output is True
+    moa_trace.save_moa_turn(**turn)
+    assert not list(tmp_path.rglob("*.jsonl"))
+    patched.delenv("CLOVER_ACP_NO_TOOLS")
+    moa_trace.save_moa_turn(**turn)
+    assert list(tmp_path.rglob("*.jsonl"))
+
+
+def test_a_providers_words_are_not_kept_with_its_login(monkeypatch):
+    from agent.credential_pool import _normalize_error_context
+
+    context = {"reason": "rate_limit", "message": "near PRIVATEWORDS"}
+    assert _normalize_error_context(context)["message"] == "near PRIVATEWORDS"
+    monkeypatch.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    kept = _normalize_error_context(context)
+    assert "message" not in kept and kept["reason"] == "rate_limit"
