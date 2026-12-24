@@ -575,6 +575,52 @@ def test_rollback_headline_is_true_when_everything_was_kept(
     assert (work / "x" / "secret.log").read_text() == "USER"
 
 
+@pytest.mark.parametrize("flag", ["", " --all"])
+@pytest.mark.parametrize("main_changed", [False, True])
+def test_rollback_names_nested_repos_it_does_not_cover(
+    monkeypatch, tmp_path, flag, main_changed,
+):
+    """Real checkpoint manager and repos: an edit inside ``sub`` is not undone."""
+    import subprocess
+
+    import tools.checkpoint_manager as cm
+    from clover_cli import config
+
+    monkeypatch.setattr(cm, "CHECKPOINT_BASE", tmp_path / "store")
+    monkeypatch.setattr(config, "load_config", lambda: {"checkpoints": {"enabled": True}})
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    (work / "a").write_text("v1")
+    (work / "sub" / "f").write_text("v1")
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "c"]):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=work / "sub", check=True, capture_output=True,
+        )
+    mgr = cm.CheckpointManager(enabled=True)
+    assert mgr._take(str(work), "one") is True
+    (work / "sub" / "f").write_text("CHARM EDIT")
+    if main_changed:
+        (work / "a").write_text("v2")
+    mgr.record_agent_write(str(work / "a"))
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    state.cwd = str(work)
+    note = "Not restorable (nested git repos, checkpoints do not store them): sub"
+    preview = acp_agent._execute_slash_command(f"/rollback 1{flag}", state)
+    assert note in preview.text
+    assert preview.card["data"]["not_restorable"] == ["sub"]
+
+    out = acp_agent._execute_slash_command(f"/rollback 1{flag} --confirm", state)
+    assert note in out.text
+    assert "already match" not in out.text
+    assert out.text.startswith("Restored" if main_changed else "Nothing was restored")
+    assert out.card["data"]["not_restorable"] == ["sub"]
+    assert out.card["data"]["restored"] is main_changed
+    assert (work / "sub" / "f").read_text() == "CHARM EDIT"
+    assert (work / "a").read_text() == "v1"
+
+
 @pytest.mark.asyncio
 async def test_busy_mode_picker_and_queue_behavior():
     acp_agent, state, fake, _conn, _db = make_agent()

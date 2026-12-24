@@ -396,6 +396,43 @@ def _restore_groups(rels: List[str], weights: Dict[str, int]) -> List[List[str]]
     return groups
 
 
+def _is_repo(folder: Path) -> bool:
+    """Whether *folder* is the top of a git repo, worktree or submodule."""
+    dot_git = folder / ".git"
+    try:
+        if dot_git.is_dir():
+            return (dot_git / "HEAD").exists()
+        with open(dot_git, "rb") as fh:
+            return fh.read(7) == b"gitdir:"
+    except OSError:
+        return False
+
+
+def _find_nested_repos(abs_dir: str) -> List[str]:
+    """Git repos below *abs_dir*, as exact ``/`` paths. Symlinks are not followed.
+
+    Ignored folders count too: checkpoints do not cover what is in them either.
+    """
+    found: List[str] = []
+    for folder, dirs, files in os.walk(abs_dir):
+        if folder != abs_dir and (".git" in dirs or ".git" in files) and _is_repo(Path(folder)):
+            found.append(os.path.relpath(folder, abs_dir).replace(os.sep, "/"))
+            dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if d != ".git"]
+    return sorted(found)
+
+
+def _repo_around(rel: str, repos: Set[str]) -> Optional[str]:
+    """The repo of *repos* that *rel* lies inside of (not *rel* itself)."""
+    parts = rel.split("/")
+    for n in range(1, len(parts)):
+        parent = "/".join(parts[:n])
+        if parent in repos:
+            return parent
+    return None
+
+
 def nothing_restored(result: Dict) -> bool:
     """Whether a successful :meth:`CheckpointManager.restore` changed no file.
 
@@ -1149,14 +1186,25 @@ class CheckpointManager:
         and ``skipped`` lists files the user hand-edited after Clover'
         last write or that Clover never wrote at all.
         """
-        plan = self._safe_restore_plan(working_dir, commit_hash)
+        plan = self._safe_restore_plan(
+            working_dir, commit_hash, set(_find_nested_repos(str(_normalize_path(working_dir)))),
+        )
         for key in ("restore", "skipped"):
             if key in plan:
                 plan[key] = [_display_path(rel) for rel in plan[key]]
         return plan
 
-    def _safe_restore_plan(self, working_dir: str, commit_hash: str) -> Dict:
-        """:meth:`safe_restore_plan` with exact (possibly undecodable) names."""
+    def nested_repos(self, working_dir: str) -> List[str]:
+        """Git repos inside *working_dir*: checkpoints do not cover their files."""
+        return [_display_path(r) for r in _find_nested_repos(str(_normalize_path(working_dir)))]
+
+    def _safe_restore_plan(
+        self, working_dir: str, commit_hash: str, nested: Set[str],
+    ) -> Dict:
+        """:meth:`safe_restore_plan` with exact (possibly undecodable) names.
+
+        Files inside one of the *nested* repos are in neither list.
+        """
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
@@ -1171,8 +1219,10 @@ class CheckpointManager:
 
         _ensure_exact_content(store)
         # Stage the current tree so the name-only diff sees new files too.
-        _run_git(["add", "-A"], store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        ok_add, _, add_err = _run_git(
+            ["add", "-A"], store, abs_dir,
+            timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+        )
         ok, names_out, err = _run_git(
             # --no-renames: a rename would list only the new name.
             ["diff", "--name-only", "--no-renames", "-z", commit_hash, "--cached"],
@@ -1181,6 +1231,10 @@ class CheckpointManager:
         # Reset the index back to the project ref so it doesn't drift.
         _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
                  index_file=index_file, allowed_returncodes={128})
+        if not ok_add:
+            # E.g. a nested repo without a commit. An empty diff would then
+            # wrongly read as "nothing changed".
+            return {"success": False, "error": f"Could not read the current files: {add_err}"}
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
@@ -1195,7 +1249,7 @@ class CheckpointManager:
         restore: List[str] = []
         skipped: List[str] = []
         for rel in names_out.split("\x00"):
-            if not rel:
+            if not rel or _repo_around(rel, nested):
                 continue
             abs_path = Path(abs_dir) / rel
             entry = ledger.get(str(abs_path))
@@ -1455,8 +1509,10 @@ class CheckpointManager:
         and lists what was and was not changed.
 
         A checkpoint only points at a nested git repo; it does not store the
-        repo's files. Nested repos that differ from the checkpoint (deleted,
-        replaced, on another commit) are listed in ``not_restorable``.
+        repo's files, so it cannot tell whether they changed. Nothing inside
+        a nested repo is written or deleted, and ``not_restorable`` always
+        lists the ones that exist (for a ``file_path``: that it touches), plus
+        those the checkpoint had and that are gone or replaced.
 
         Known limit: a file is checked right before git replaces it, but git
         cannot do both in one step. Something saved in that gap is overwritten
@@ -1491,10 +1547,18 @@ class CheckpointManager:
         kept_oversize: List[str] = []
         kept_unbacked: List[str] = []
         failed_deletes: List[str] = []
-        not_restorable: List[str] = []
+        nested_found = _find_nested_repos(abs_dir)
+        rel_file = os.path.normpath(file_path).replace(os.sep, "/") if file_path else "."
+        if rel_file != ".":
+            nested_found = [
+                r for r in nested_found
+                if r == rel_file or r.startswith(rel_file + "/") or rel_file.startswith(r + "/")
+            ]
+        nested_now = set(nested_found)
+        not_restorable: List[str] = [_display_path(r) for r in nested_found]
         restore_paths: Optional[List[str]] = None
         if safe and not file_path:
-            plan = self._safe_restore_plan(abs_dir, commit_hash)
+            plan = self._safe_restore_plan(abs_dir, commit_hash, nested_now)
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
@@ -1504,11 +1568,15 @@ class CheckpointManager:
             else:
                 restore_paths = plan["restore"]
                 nested = self._nested_repos_in(store, abs_dir, commit_hash, plan["skipped"])
-                not_restorable = [_display_path(r) for r in plan["skipped"] if r in nested]
-                # A nested repo that is gone was not "kept".
+                not_restorable.extend(
+                    _display_path(r) for r in plan["skipped"] if r in nested - nested_now
+                )
+                # A nested repo that is gone was not "kept", and one that is
+                # there cannot be restored with --all either.
                 skipped_user_edits = [
                     _display_path(r) for r in plan["skipped"]
-                    if r not in nested or os.path.lexists(Path(abs_dir) / r)
+                    if r not in nested_now
+                    and (r not in nested or os.path.lexists(Path(abs_dir) / r))
                 ]
                 if not restore_paths:
                     if skipped_user_edits:
@@ -1666,22 +1734,29 @@ class CheckpointManager:
             wanted = [rel for rel in restore_paths if rel in target_entries]
             unwanted = [rel for rel in restore_paths if rel not in target_entries]
         elif file_path:
-            rel_file = os.path.normpath(file_path).replace(os.sep, "/")
             wanted = [
                 rel for rel in target_entries
                 if rel_file == "." or rel == rel_file or rel.startswith(rel_file + "/")
             ]
             unwanted = []
             if not wanted:
+                around = _repo_around(rel_file, nested_now)
+                why = (
+                    f" It is inside the nested git repo '{_display_path(around)}', "
+                    "which checkpoints do not store."
+                ) if around else ""
                 return {
                     "success": False,
                     "error": (
                         f"Restore failed: '{_display_path(file_path)}' is not in "
-                        f"checkpoint '{commit_hash[:8]}'; no files were changed."
+                        f"checkpoint '{commit_hash[:8]}'; no files were changed.{why}"
                     ),
                 }
         else:
             wanted, unwanted = list(target_entries), []
+        # A folder can have become a repo after the checkpoint: hands off.
+        wanted = [rel for rel in wanted if not _repo_around(rel, nested_now)]
+        unwanted = [rel for rel in unwanted if not _repo_around(rel, nested_now)]
 
         # In safe mode only Clover-authored files may make way for a restored one.
         may_replace = None if restore_paths is None else set(restore_paths)
@@ -1696,8 +1771,9 @@ class CheckpointManager:
                 if os.path.lexists(here) and (here.is_symlink() or not here.is_dir()):
                     _keep(obstacle or rel, "unbacked")
                 # The backup shows how the repo stands now.
-                if backup_entries.get(rel) != target_entries[rel]:
-                    not_restorable.append(_display_path(rel))
+                shown = _display_path(rel)
+                if backup_entries.get(rel) != target_entries[rel] and shown not in not_restorable:
+                    not_restorable.append(shown)
                 continue
             if proof.unchanged(rel, target_entries[rel]):
                 continue
@@ -1830,6 +1906,11 @@ class CheckpointManager:
                     message += f"\nRestored: {_names(done)}"
             if not_done:
                 message += f"\nNot restored: {_names(not_done)}"
+            if not_restorable:
+                message += (
+                    "\nNot restorable (nested git repos, checkpoints do not store them): "
+                    f"{_names(not_restorable)}"
+                )
             if backup_commit:
                 message += (
                     "\nThe files as they were before are in checkpoint "

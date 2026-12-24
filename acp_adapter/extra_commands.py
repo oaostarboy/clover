@@ -1275,6 +1275,13 @@ def _format_path_summary(paths: list[str], limit: int = 10) -> str:
     return shown + more
 
 
+def _nested_repos_note(repos: list[str]) -> str:
+    return (
+        "Not restorable (nested git repos, checkpoints do not store them): "
+        f"{_format_path_summary(repos)}"
+    )
+
+
 def _any_session_running_in_cwd(server: Any, state: Any) -> bool:
     if state.is_running:
         return True
@@ -1515,6 +1522,12 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
                         preview_restore = list(plan.get("restore") or [])
             except Exception:
                 logger.debug("ACP /rollback preview plan failed", exc_info=True)
+        preview_nested: list[str] = []
+        if hasattr(mgr, "nested_repos"):
+            try:
+                preview_nested = list(mgr.nested_repos(cwd))
+            except Exception:
+                logger.debug("ACP /rollback nested repo search failed", exc_info=True)
         if restore_all:
             scope = "full restore (will overwrite user edits)"
         elif ledger_empty:
@@ -1538,6 +1551,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             lines.append(
                 f"Will preserve user-edited/untracked files: {_format_path_summary(preview_skipped)}"
             )
+        if preview_nested:
+            lines.append(_nested_repos_note(preview_nested))
         lines.append(f"Run `{confirm_cmd}` to proceed.")
         text = "\n".join(lines)
         preview_data: dict[str, Any] = {
@@ -1559,6 +1574,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
         if preview_restore or preview_skipped:
             preview_data["plannedRestore"] = preview_restore
             preview_data["skipped_user_edits"] = preview_skipped
+        if preview_nested:
+            preview_data["not_restorable"] = preview_nested
         card = build_command_card(
             "rollback",
             kind="list",
@@ -1616,10 +1633,7 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
         if failed_deletes:
             lines.append(f"Could not delete files: {_format_path_summary(failed_deletes)}")
         if not_restorable:
-            lines.append(
-                "Not restorable (nested git repos, checkpoints do not store them): "
-                f"{_format_path_summary(not_restorable)}"
-            )
+            lines.append(_nested_repos_note(not_restorable))
         text = "\n".join(lines)
         if nothing_restored:
             summary = "Nothing restored" if has_warnings else "Nothing to restore"

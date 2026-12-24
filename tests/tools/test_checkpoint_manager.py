@@ -1814,16 +1814,128 @@ class TestRestoreOnlyTouchesBackedUpFiles:
         assert res["skipped_user_edits"] == []
         assert nothing_restored(res)
 
-    @pytest.mark.parametrize("mode", MODES)
-    def test_unchanged_nested_repo_is_not_mentioned(self, cap_mgr, work_dir, mode):
+    # -- Nested repos that exist are never covered --------------------------
+
+    @pytest.mark.parametrize("mode", ["safe", "all"])
+    def test_uncommitted_change_in_nested_repo_is_named(self, cap_mgr, work_dir, mode):
+        _nested_repo(work_dir / "sub")
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "sub" / "a").write_text("CHARM EDIT")
+        res = _restore(cap_mgr, work_dir, base, mode, "")
+        assert res["success"] is True
+        assert res["not_restorable"] == ["sub"]
+        assert nothing_restored(res)
+        assert (work_dir / "sub" / "a").read_text() == "CHARM EDIT"
+        assert (work_dir / "sub" / "b").read_text() == "UNTRACKED"
+
+    @pytest.mark.parametrize("mode", ["safe", "all"])
+    def test_nested_repo_is_named_next_to_a_real_restore(self, cap_mgr, work_dir, mode):
         _nested_repo(work_dir / "sub")
         base = _snap(cap_mgr, work_dir)
         (work_dir / "main.py").write_text("changed")
         cap_mgr.record_agent_write(str(work_dir / "main.py"))
-        res = _restore(cap_mgr, work_dir, base, mode, "main.py")
+        res = _restore(cap_mgr, work_dir, base, mode, "")
+        assert res["not_restorable"] == ["sub"]
+        assert res["restored_files"] == ["main.py"]
+
+    def test_nested_repo_on_another_commit_is_named_once(self, cap_mgr, work_dir):
+        _nested_repo(work_dir / "sub")
+        base = _snap(cap_mgr, work_dir)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "2"],
+            cwd=work_dir / "sub", check=True, capture_output=True,
+        )
+        for safe in (False, True):
+            res = cap_mgr.restore(str(work_dir), base, safe=safe)
+            assert res["not_restorable"] == ["sub"]
+
+    @pytest.mark.parametrize(
+        "single,named", [("main.py", []), ("sub", ["sub"]), (".", ["sub"])],
+    )
+    def test_single_file_restore_names_only_the_repo_it_touches(
+        self, cap_mgr, work_dir, single, named,
+    ):
+        _nested_repo(work_dir / "sub")
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").write_text("changed")
+        res = cap_mgr.restore(str(work_dir), base, file_path=single)
         assert res["success"] is True
-        assert "not_restorable" not in res
-        assert not nothing_restored(res)
+        assert res.get("not_restorable", []) == named
+
+    def test_all_kinds_of_nested_repos_are_found(self, cap_mgr, work_dir, tmp_path):
+        """New since the checkpoint, ignored, deep, and a worktree (.git file)."""
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "deep").mkdir()
+        _nested_repo(work_dir / "deep" / "new")
+        (work_dir / "build").mkdir()
+        _nested_repo(work_dir / "build" / "ignored")
+        subprocess.run(
+            ["git", "worktree", "add", "-q", str(work_dir / "tree")],
+            cwd=work_dir / "deep" / "new", check=True, capture_output=True,
+        )
+        outside = tmp_path / "outside"
+        _nested_repo(outside)
+        (work_dir / "link").symlink_to(outside)
+        (work_dir / "plain").mkdir()
+        (work_dir / "plain" / ".git").mkdir()  # not a repo: git stores its files
+        found = ["build/ignored", "deep/new", "tree"]
+        assert cap_mgr.nested_repos(str(work_dir)) == found
+        assert cap_mgr.restore(str(work_dir), base)["not_restorable"] == found
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_folder_that_became_a_repo_is_not_written_or_emptied(
+        self, cap_mgr, work_dir, mode,
+    ):
+        """The checkpoint holds its files, but they belong to the repo now."""
+        sub = work_dir / "sub"
+        sub.mkdir()
+        (sub / "a").write_text("old a")
+        (sub / "gone").write_text("old gone")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(sub)
+        _nested_repo(sub)
+        for name in ("a", "b", "gone"):
+            cap_mgr.record_agent_write(str(sub / name))
+        before = {p: p.read_bytes() for p in sub.rglob("*") if p.is_file()}
+
+        res = _restore(cap_mgr, work_dir, base, mode, "sub/a")
+
+        assert {p: p.read_bytes() for p in sub.rglob("*") if p.is_file()} == before
+        assert res["success"] is True
+        assert res["not_restorable"] == ["sub"]
+        assert nothing_restored(res)
+
+    def test_files_of_a_new_repo_are_not_deleted(self, cap_mgr, work_dir):
+        """Checkpointed after *base* as plain files, then turned into a repo."""
+        base = _snap(cap_mgr, work_dir)
+        sub = work_dir / "sub"
+        _nested_repo(sub)
+        shutil.move(sub / ".git", work_dir.parent / "saved.git")
+        cap_mgr.record_agent_write(str(sub / "a"))
+        cap_mgr.record_agent_write(str(sub / "b"))
+        _snap(cap_mgr, work_dir, "two")
+        shutil.move(work_dir.parent / "saved.git", sub / ".git")
+
+        res = cap_mgr.restore(str(work_dir), base, safe=True)
+        assert (sub / "a").read_text() == "UNCOMMITTED"
+        assert (sub / "b").read_text() == "UNTRACKED"
+        assert res["not_restorable"] == ["sub"]
+
+    def test_repo_without_a_commit_does_not_hide_other_changes(self, cap_mgr, work_dir):
+        """git cannot read such a repo, so "nothing to restore" would be a guess."""
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").write_text("changed")
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        (work_dir / "sub").mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=work_dir / "sub", check=True)
+        res = cap_mgr.restore(str(work_dir), base, safe=True)
+        if res["success"]:
+            assert (work_dir / "main.py").read_text() == "print('hello')\n"
+        else:
+            assert "sub" in res["error"]
+            assert (work_dir / "main.py").read_text() == "changed"
 
     def test_restore_checks_each_small_group_right_before_writing_it(
         self, cap_mgr, work_dir, monkeypatch,
