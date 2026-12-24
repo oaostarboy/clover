@@ -432,6 +432,24 @@ def build_goal_data(mgr: Any) -> dict[str, Any]:
     }
 
 
+def build_goal_notice_card(mgr: Any, title: str, text: str) -> dict[str, Any]:
+    """Card for a goal loop that stopped by itself (done, paused, on hold)."""
+    data = build_goal_data(mgr)
+    actions = [
+        {"id": "goal:resume", "label": "Resume", "command": "/goal resume"},
+        {"id": "goal:clear", "label": "Clear", "command": "/goal clear", "style": "destructive"},
+    ]
+    open_goal = data["state"] in {"active", "paused"}
+    return build_command_card(
+        "goal",
+        kind="picker" if open_goal else "plain",
+        title=title,
+        summary=text,
+        data=data,
+        actions=actions if open_goal else None,
+    )
+
+
 def build_heartbeat_data(mgr: Any) -> dict[str, Any]:
     import time
 

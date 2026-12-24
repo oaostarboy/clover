@@ -6,11 +6,14 @@ Only two things are fake: the agent's turn and the judge's model answer.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
 import pytest
-from acp.schema import TextContentBlock
+import pytest_asyncio
+from acp import AgentSideConnection, update_agent_message_text
+from acp.schema import ClientCapabilities, TextContentBlock
 
 from acp_adapter.server import CloverACPAgent
 from acp_adapter.session import SessionManager
@@ -626,3 +629,116 @@ async def test_no_goal_ended_message_after_a_pause_during_the_check(chat, judge)
     judge.during[1] = lambda: chat.slash("/goal pause")
     await chat.send("/goal ship it")
     assert "Goal achieved" not in chat.conn.text()
+
+
+# -- Shown as an entry of its own (G1) ---------------------------------------
+
+
+class Host:
+    """The Clover app's end of a REAL ACP connection.
+
+    The app hides reply text (``agent_message_chunk``) once the charm answered
+    with ``send_message`` or a reaction; ``command_card`` is an own entry.
+    """
+
+    def __init__(self):
+        self.updates = []
+
+    async def _serve(self, reader, writer):
+        while line := await reader.readline():
+            message = json.loads(line)
+            if message.get("method") == "session/update":
+                self.updates.append(message["params"])
+        writer.close()
+
+    async def connect(self, server):
+        self._listener = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=2**20)
+        port = self._listener.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        self._conn = AgentSideConnection(server, writer, reader)
+        await server.initialize(
+            protocol_version=1,
+            client_capabilities=ClientCapabilities(field_meta={"clover": {"helperJobs": 1}}),
+        )
+        server._completion_watcher.cancel()
+
+    async def settle(self):
+        """Wait until everything the engine sent has arrived."""
+        await self._conn.session_update("end", update_agent_message_text("end"))
+        while not (self.updates and self.updates[-1]["sessionId"] == "end"):
+            await asyncio.sleep(0.01)
+        self.updates.pop()
+
+    async def close(self):
+        await self._conn.close()
+        self._listener.close()
+
+    def cards(self):
+        return [u["update"] for u in self.updates if u["update"]["sessionUpdate"] == "command_card"]
+
+    def reply_text(self):
+        return "\n".join(
+            u["update"]["content"].get("text", "")
+            for u in self.updates if u["update"]["sessionUpdate"] == "agent_message_chunk"
+        )
+
+
+@pytest_asyncio.fixture
+async def app(chat):
+    host = Host()
+    await host.connect(chat.server)
+    chat.host = host
+    yield chat
+    await host.close()
+
+
+async def notices(chat):
+    await chat.host.settle()
+    return [card["text"] for card in chat.host.cards()]
+
+
+@pytest.mark.asyncio
+async def test_done_is_an_own_card_and_not_reply_text(app, judge):
+    judge.answers[2] = "done"
+    await app.send("/goal ship it")
+    assert await notices(app) == ["✓ Goal achieved: judge 2"]
+    assert "Goal achieved" not in app.host.reply_text()
+    assert app.host.updates[-1]["sessionId"] == app.id
+    card = app.host.cards()[0]["commandCard"]
+    assert card["command"] == "goal"
+    assert card["data"]["goal"] == "ship it"
+    assert card["data"]["state"] == "done"
+    assert "actions" not in card
+
+
+@pytest.mark.asyncio
+async def test_out_of_turns_is_an_own_card(app, monkeypatch):
+    real = GoalManager.set
+    monkeypatch.setattr(GoalManager, "set", lambda self, text: real(self, text, max_turns=2))
+    await app.send("/goal ship it")
+    shown = await notices(app)
+    assert len(shown) == 1
+    assert "2/2 turns used" in shown[0]
+    assert "2/2 turns used" not in app.host.reply_text()
+    card = app.host.cards()[0]["commandCard"]
+    assert card["data"]["state"] == "paused"
+    assert [a["command"] for a in card["actions"]] == ["/goal resume", "/goal clear"]
+
+
+@pytest.mark.asyncio
+async def test_on_hold_is_an_own_card(app):
+    app.agent.during[1] = lambda: app.goal.wait_for_seconds(600, reason="the build")
+    await app.send("/goal ship it")
+    shown = await notices(app)
+    assert len(shown) == 1
+    assert "the build" in shown[0]
+    assert "the build" not in app.host.reply_text()
+
+
+@pytest.mark.asyncio
+async def test_no_card_while_the_goal_goes_on_or_after_a_pause(app, judge):
+    judge.during[2] = lambda: app.slash("/goal pause")
+    judge.answers[2] = "done"
+    await app.send("/goal ship it")
+    assert len(app.agent.runs) == 2
+    assert await notices(app) == []

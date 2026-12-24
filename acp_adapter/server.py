@@ -68,6 +68,7 @@ from acp_adapter.command_cards import (
     CommandOutcome,
     build_compress_card,
     build_context_card,
+    build_goal_notice_card,
     build_pending_writes_card,
     build_status_card,
     build_undo_card,
@@ -858,6 +859,31 @@ class CloverACPAgent(acp.Agent):
         except Exception:
             logger.debug("Could not pause the goal of %s", state.session_id, exc_info=True)
         return False
+
+    async def _send_goal_notice(self, goal_mgr: Any, title: str, text: str) -> None:
+        """Tell the user how the goal loop ended, apart from the charm's reply."""
+        session_id = goal_mgr.session_id
+        # The SDK validates update kinds and has no public call for our own.
+        wire = getattr(self._conn, "_conn", None)
+        if not self._helper_jobs or wire is None:
+            # Other ACP clients only know reply text; they join text chunks.
+            await self._conn.session_update(
+                session_id, acp.update_agent_message_text(f"\n\n{text}")
+            )
+            return
+        # The Clover app hides reply text once the charm answered with
+        # send_message or a reaction. A card sent on its own is always shown.
+        await wire.send_notification(
+            "session/update",
+            {
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "command_card",
+                    "commandCard": build_goal_notice_card(goal_mgr, title, text),
+                    "text": text,
+                },
+            },
+        )
 
     def turn_started(self) -> None:
         self._active_turns += 1
@@ -2619,10 +2645,9 @@ class CloverACPAgent(acp.Agent):
                         and not decision.get("should_continue")
                         and session_id in self._goal_sessions
                     ):
-                        # The app joins text chunks: start a new paragraph.
-                        await conn.session_update(
-                            session_id, acp.update_agent_message_text(f"\n\n{notice}")
-                        )
+                        status = decision.get("status")
+                        title = {"done": "Goal done", "paused": "Goal paused"}.get(status, "Goal on hold")
+                        await self._send_goal_notice(goal_mgr, title, notice)
                 # Parked or superseded goals stay; paused and done ones go.
                 if not GoalManager(session_id).is_active():
                     self._goal_sessions.discard(session_id)
