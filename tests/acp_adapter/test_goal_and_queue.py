@@ -6,7 +6,7 @@ Only two things are fake: the agent's turn and the judge's model answer.
 from __future__ import annotations
 
 import asyncio
-import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -73,11 +73,16 @@ class Judge:
         self.calls = []
         self.during = {}
         self.answers = {}
+        self.errors = []
 
     def __call__(self, goal, response, *, subgoals=None, **_kw):
         self.calls.append(SimpleNamespace(goal=goal, response=response, subgoals=subgoals))
         n = len(self.calls)
-        self.during.get(n, lambda: None)()
+        try:
+            self.during.get(n, lambda: None)()
+        except BaseException as exc:
+            self.errors.append(exc)  # the engine logs and swallows it
+            raise
         verdict = self.answers.get(n, "continue")
         return verdict, f"judge {n}", False, None, False
 
@@ -127,12 +132,20 @@ def db(tmp_path, monkeypatch):
 def judge(monkeypatch):
     fake = Judge()
     monkeypatch.setattr(goals, "judge_goal", fake)
-    return fake
+    yield fake
+    assert fake.errors == []
 
 
 @pytest.fixture
 def chat(db, judge):
     return Chat(db)
+
+
+def wait_until(done, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
 
 
 def continuations(chat):
@@ -234,8 +247,7 @@ async def test_pause_and_resume_during_the_check_starts_one_turn_only(chat, judg
     def pause_then_resume():
         chat.slash("/goal pause")
         sent.append(asyncio.run_coroutine_threadsafe(chat.send("/goal resume"), loop))
-        while len(chat.agent.runs) < 2:
-            threading.Event().wait(0.01)
+        wait_until(lambda: len(chat.agent.runs) >= 2)
 
     judge.during[1] = pause_then_resume
     judge.answers[2] = "done"
@@ -246,20 +258,32 @@ async def test_pause_and_resume_during_the_check_starts_one_turn_only(chat, judg
 
 
 @pytest.mark.asyncio
-async def test_message_during_the_check_runs_and_leaves_one_continuation(chat, judge):
+async def test_message_during_the_check_leaves_one_continuation(chat, judge, monkeypatch):
+    """Check 1 ends after turn 2, but before check 2 has counted that turn."""
     loop = asyncio.get_running_loop()
-    sent = []
+    sent, checks, seen = [], [], {}
+    evaluate = GoalManager.evaluate_after_turn
+
+    def hold_second_check(self, *args, **kwargs):
+        checks.append(1)
+        if len(checks) == 2:
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline and len(chat.agent.runs) < 3:
+                time.sleep(0.01)
+            seen["runs"] = list(chat.agent.runs)
+        return evaluate(self, *args, **kwargs)
 
     def user_writes():
         sent.append(asyncio.run_coroutine_threadsafe(chat.send("by the way"), loop))
-        while len(chat.agent.runs) < 2:
-            threading.Event().wait(0.01)
+        wait_until(lambda: len(checks) >= 2)
 
+    monkeypatch.setattr(GoalManager, "evaluate_after_turn", hold_second_check)
     judge.during[1] = user_writes
     judge.answers[3] = "done"
     await chat.send("/goal ship it")
     await asyncio.wrap_future(sent[0])
-    assert chat.agent.runs[:2] == ["ship it", "by the way"]
+    # Check 1 left the goal to the newer turn's own check.
+    assert seen["runs"] == ["ship it", "by the way"]
     assert len(continuations(chat)) == 1
     assert chat.state.queued_prompts == []
     assert chat.goal.state.status == "done"

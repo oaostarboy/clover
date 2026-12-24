@@ -802,6 +802,8 @@ class CloverACPAgent(acp.Agent):
         self._bg_lock = threading.Lock()
         # Sessions with an active /goal loop (avoids DB lookups on normal turns).
         self._goal_sessions: set[str] = set()
+        # Turns started per session: tells a turn whether a newer one began.
+        self._turns_started: dict[str, int] = {}
 
     def _restore_goal_session(self, session_id: str) -> None:
         """Pick up a saved active goal, e.g. after an engine restart."""
@@ -2276,6 +2278,8 @@ class CloverACPAgent(acp.Agent):
                     queued_depth = len(state.queued_prompts)
             else:
                 state.is_running = True
+                turn_number = self._turns_started.get(session_id, 0) + 1
+                self._turns_started[session_id] = turn_number
                 state.current_prompt_text = user_text or "[Image attachment]"
 
         if redirected:
@@ -2585,13 +2589,14 @@ class CloverACPAgent(acp.Agent):
                     )
                     cont_prompt = decision.get("continuation_prompt")
                     # /goal pause or Stop may have come in since the decision.
+                    # If a newer turn began meanwhile, its own check decides:
+                    # two checks must not both continue the goal.
                     if (
                         decision.get("should_continue")
                         and cont_prompt
                         and session_id in self._goal_sessions
+                        and self._turns_started.get(session_id) == turn_number
                     ):
-                        # A message sent during the check is checked too: keep
-                        # one continuation, after the user's own prompts.
                         self._drop_goal_continuations(state)
                         with state.runtime_lock:
                             state.queued_prompts.append(cont_prompt)
