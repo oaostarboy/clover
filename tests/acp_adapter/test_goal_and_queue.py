@@ -591,3 +591,38 @@ async def test_a_stopped_message_of_the_user_still_comes_back(chat):
     await chat.send("no, b.txt")
     assert chat.agent.runs[1].startswith("look at a.txt")
     assert chat.agent.runs[1].endswith("no, b.txt")
+
+
+# -- The app hears how the goal ended ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_app_is_told_once_that_the_goal_is_done(chat, judge):
+    judge.answers[2] = "done"
+    await chat.send("/goal ship it")
+    assert chat.conn.text().count("Goal achieved: judge 2") == 1
+    assert "Continuing toward goal (" not in chat.conn.text()
+
+
+@pytest.mark.asyncio
+async def test_app_is_told_that_the_turns_are_used_up(chat, monkeypatch):
+    real = GoalManager.set
+    monkeypatch.setattr(GoalManager, "set", lambda self, text: real(self, text, max_turns=2))
+    await chat.send("/goal ship it")
+    assert chat.conn.text().count("Goal paused — 2/2 turns used") == 1
+
+
+@pytest.mark.asyncio
+async def test_app_is_told_that_the_goal_is_parked(chat):
+    chat.agent.during[1] = lambda: chat.goal.wait_for_seconds(600, reason="the build")
+    await chat.send("/goal ship it")
+    assert chat.conn.text().count("Goal parked") == 1
+    assert chat.goal.is_active()
+
+
+@pytest.mark.asyncio
+async def test_no_goal_ended_message_after_a_pause_during_the_check(chat, judge):
+    judge.answers[1] = "done"
+    judge.during[1] = lambda: chat.slash("/goal pause")
+    await chat.send("/goal ship it")
+    assert "Goal achieved" not in chat.conn.text()

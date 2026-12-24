@@ -2610,6 +2610,19 @@ class CloverACPAgent(acp.Agent):
                         self._drop_goal_continuations(state, first_turn=False)
                         with state.runtime_lock:
                             state.queued_prompts.append(cont_prompt)
+                    # Done, parked or out of turns: say so, or the goal just
+                    # goes quiet. Not after a pause, clear or Stop meanwhile.
+                    notice = decision.get("message")
+                    if (
+                        conn
+                        and notice
+                        and not decision.get("should_continue")
+                        and session_id in self._goal_sessions
+                    ):
+                        # The app joins text chunks: start a new paragraph.
+                        await conn.session_update(
+                            session_id, acp.update_agent_message_text(f"\n\n{notice}")
+                        )
                 # Parked or superseded goals stay; paused and done ones go.
                 if not GoalManager(session_id).is_active():
                     self._goal_sessions.discard(session_id)
