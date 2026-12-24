@@ -8,7 +8,7 @@ history.
 """
 from __future__ import annotations
 
-from tools.no_tools import no_tools_mode
+from tools.no_tools import OwnToolsError, no_tools_mode
 from clover_constants import get_clover_home
 
 import copy
@@ -443,6 +443,8 @@ class SessionManager:
         """
         if self._db_instance is not None:
             return self._db_instance
+        if no_tools_mode():
+            return None
         try:
             from clover_state import SessionDB
             clover_home = get_clover_home()
@@ -750,7 +752,9 @@ class SessionManager:
                 or getattr(agent, "provider", None) == "copilot-acp"
                 or str(getattr(agent, "base_url", "") or "").startswith("acp")
             ):
-                raise RuntimeError("this model runs through an agent with its own tools")
+                raise OwnToolsError("this model runs through an agent with its own tools")
+            # The agent opens the session store by itself when it is given none.
+            agent._persist_disabled = True
             agent._fallback_chain = []
             agent._fallback_model = None
         # Codex app-server sessions are spawned lazily on the first turn. Stamp

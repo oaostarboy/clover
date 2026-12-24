@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tools.no_tools import no_tools_mode
+from tools.no_tools import OwnToolsError, error_data, no_tools_mode
 import asyncio
 from datetime import datetime, timezone
 import base64
@@ -1614,6 +1614,8 @@ class CloverACPAgent(acp.Agent):
         if no_tools_mode():
             # Confirms to the host that this process can't act on what it reads.
             clover_meta["noTools"] = True
+            # This session takes pictures, saves nothing and fails with a category (Windwaker needs all three).
+            clover_meta["noToolsPictures"] = True
         if acp_room_mode():
             # Confirms room mode to the host: it refuses a room charm whose
             # agent doesn't name the one folder it is locked to.
@@ -1943,7 +1945,10 @@ class CloverACPAgent(acp.Agent):
         mcp_servers: list | None = None,
         **kwargs: Any,
     ) -> NewSessionResponse:
-        state = self.session_manager.create_session(cwd=cwd)
+        try:
+            state = self.session_manager.create_session(cwd=cwd)
+        except OwnToolsError as exc:
+            raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("New session %s (cwd=%s)", state.session_id, cwd)
@@ -2199,6 +2204,13 @@ class CloverACPAgent(acp.Agent):
         user_text = _extract_text(prompt).strip()
         user_content = _content_blocks_to_openai_user_content(prompt)
         text_only_prompt = all(isinstance(block, TextContentBlock) for block in prompt)
+        if (
+            no_tools_mode()
+            and any(isinstance(block, ImageContentBlock) for block in prompt)
+            and not state.agent._model_supports_vision()
+        ):
+            # Otherwise another model would describe the pictures, or they would be left out.
+            raise acp.RequestError(-32602, "this model cannot see pictures", {"errorKind": "no_images"})
 
         # A completion turn the client asked for (``_clover/completion_ready``):
         # run the stored helper results as this one normal turn.
@@ -2412,7 +2424,7 @@ class CloverACPAgent(acp.Agent):
                 await self._conn.session_update(session_id, update)
             return PromptResponse(stop_reason="end_turn")
 
-        logger.info("Prompt on session %s: %s", session_id, user_text[:100])
+        logger.info("Prompt on session %s: %s", session_id, "[not logged]" if no_tools_mode() else user_text[:100])
 
         conn = self._conn
         loop = asyncio.get_running_loop()
@@ -2617,6 +2629,8 @@ class CloverACPAgent(acp.Agent):
                 state.is_running = False
                 state.current_prompt_text = ""
                 self._forget_interrupt(state)
+            if no_tools_mode():
+                raise acp.RequestError(-32603, "the turn failed", error_data(None))
             await self._tell_goal_failed(session_id, "the last turn")
             return PromptResponse(stop_reason="end_turn")
 
@@ -2624,6 +2638,13 @@ class CloverACPAgent(acp.Agent):
             from acp_adapter.completions import CompletionBroker
 
             CompletionBroker.settle(completion, delivered=True)
+
+        if no_tools_mode() and result.get("failed"):
+            with state.runtime_lock:
+                state.is_running = False
+                state.current_prompt_text = ""
+                self._forget_interrupt(state)
+            raise acp.RequestError(-32603, "the turn failed", error_data(result.get("failure_reason")))
 
         if result.get("messages"):
             state.history = result["messages"]
@@ -3630,14 +3651,17 @@ class CloverACPAgent(acp.Agent):
             provider_changed = bool(current_provider and requested_provider != current_provider)
             current_base_url = None if provider_changed else getattr(state.agent, "base_url", None)
             current_api_mode = None if provider_changed else getattr(state.agent, "api_mode", None)
-            state.agent = self.session_manager._make_agent(
-                session_id=session_id,
-                cwd=state.cwd,
-                model=resolved_model,
-                requested_provider=requested_provider,
-                base_url=current_base_url,
-                api_mode=current_api_mode,
-            )
+            try:
+                state.agent = self.session_manager._make_agent(
+                    session_id=session_id,
+                    cwd=state.cwd,
+                    model=resolved_model,
+                    requested_provider=requested_provider,
+                    base_url=current_base_url,
+                    api_mode=current_api_mode,
+                )
+            except OwnToolsError as exc:
+                raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
             self._apply_session_mcp_toolsets(state, reason="model switch")
             self.session_manager.save_session(session_id)
             logger.info(
