@@ -815,14 +815,23 @@ class CloverACPAgent(acp.Agent):
         except Exception:
             logger.debug("Could not restore the goal of %s", session_id, exc_info=True)
 
-    def _drop_goal_continuations(self, state: SessionState) -> None:
-        """Forget goal turns the engine queued itself; the user's prompts stay."""
+    def _is_goal_text(self, state: SessionState, text: str) -> bool:
+        """Whether *text* is a first goal turn, i.e. came from ``/goal <text>``."""
+        typed = state.typed_commands.get(text.strip(), "")
+        return typed.startswith("/") and self._slash_name(typed) == "goal"
+
+    def _drop_goal_continuations(self, state: SessionState, *, first_turn: bool = True) -> None:
+        """Forget goal turns the engine queued itself; the user's prompts stay.
+
+        ``first_turn=False`` keeps a queued first turn of a newly set goal.
+        """
         from clover_cli.goals import GOAL_CONTINUATION_PREFIX
 
         with state.runtime_lock:
             state.queued_prompts[:] = [
                 text for text in state.queued_prompts
                 if not text.startswith(GOAL_CONTINUATION_PREFIX)
+                and not (first_turn and self._is_goal_text(state, text))
             ]
             # A stopped goal turn must not come back with the next message.
             if state.interrupted_prompt_text.startswith(GOAL_CONTINUATION_PREFIX):
@@ -2597,7 +2606,7 @@ class CloverACPAgent(acp.Agent):
                         and session_id in self._goal_sessions
                         and self._turns_started.get(session_id) == turn_number
                     ):
-                        self._drop_goal_continuations(state)
+                        self._drop_goal_continuations(state, first_turn=False)
                         with state.runtime_lock:
                             state.queued_prompts.append(cont_prompt)
                 # Parked or superseded goals stay; paused and done ones go.

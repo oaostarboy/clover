@@ -709,6 +709,19 @@ def _cmd_egress(server: Any, args: str, state: Any) -> CommandOutcome:
     return CommandOutcome(text=text, card=card)
 
 
+def _terminal_only_goal_word(lower: str) -> Optional[str]:
+    """The /goal subcommand the terminal would run here but the app cannot.
+
+    Same split as the terminal: a longer word ("waiting list") is a goal, and
+    so is text after ``unwait``, which takes none.
+    """
+    word, _, rest = lower.partition(" ")
+    if word in {"wait", "gate"} or (word == "unwait" and not rest):
+        return word
+    # The terminal also takes a line break after "draft".
+    return "draft" if lower.split(None, 1)[:1] == ["draft"] else None
+
+
 def _cmd_goal(server: Any, args: str, state: Any) -> CommandOutcome:
     from clover_cli.goals import GoalManager
 
@@ -716,12 +729,19 @@ def _cmd_goal(server: Any, args: str, state: Any) -> CommandOutcome:
     raw = args.strip()
     lower = raw.lower()
     follow_up: Optional[str] = None
-    if raw and lower != "status":
+    terminal_only = _terminal_only_goal_word(lower)
+    reads_only = not raw or lower in {"status", "show"}
+    if not reads_only and not terminal_only:
         # Turns queued for the goal as it was before this command.
         server._drop_goal_continuations(state)
 
-    if not raw or lower == "status":
+    if reads_only:
         text = mgr.status_line()
+    elif terminal_only:
+        text = (
+            f"/goal {terminal_only} is not available in the app. Nothing was changed.\n"
+            "Here you can use /goal <text>, status, pause, resume, or clear."
+        )
     elif lower == "pause":
         updated = mgr.pause()
         server._goal_sessions.discard(state.session_id)
@@ -734,10 +754,11 @@ def _cmd_goal(server: Any, args: str, state: Any) -> CommandOutcome:
             if not state.is_running:
                 follow_up = mgr.next_continuation_prompt()
         text = mgr.status_line() if updated else "No paused goal to resume."
-    elif lower == "clear":
+    elif lower in {"clear", "stop", "done"}:
+        had_goal = mgr.has_goal()
         mgr.clear()
         server._goal_sessions.discard(state.session_id)
-        text = "Goal cleared."
+        text = "Goal cleared." if had_goal else "No active goal."
     else:
         mgr.set(raw)
         server._goal_sessions.add(state.session_id)

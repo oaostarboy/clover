@@ -459,3 +459,103 @@ async def test_queue_without_text_shows_usage(chat):
     await chat.send("/queue")
     assert chat.agent.runs == []
     assert "Usage: /queue" in chat.conn.text()
+
+
+# -- The same words as in the terminal ---------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("word", ["stop", "done", "STOP", "Done", "  stop  ", "clear"])
+async def test_stop_words_end_the_goal_and_start_nothing(chat, word):
+    chat.slash("/goal ship it")
+    state = chat.state
+    state.queued_prompts[:] = ["mine", chat.goal.next_continuation_prompt()]
+    out = chat.slash(f"/goal {word}")
+    assert out.text == "Goal cleared."
+    assert out.follow_up_prompt is None
+    assert out.card["data"]["goal"] is None
+    assert not chat.goal.has_goal()
+    assert chat.id not in chat.server._goal_sessions
+    assert state.queued_prompts == ["mine"]
+
+
+@pytest.mark.asyncio
+async def test_stop_word_sent_as_a_message_runs_no_turn(chat, judge):
+    judge.answers[1] = "done"
+    await chat.send("/goal ship it")
+    await chat.send("/goal stop")
+    assert chat.agent.runs == ["ship it"]
+
+
+@pytest.mark.asyncio
+async def test_stop_word_during_a_turn_ends_the_loop(chat, judge):
+    chat.agent.during[1] = lambda: chat.slash("/goal stop")
+    await chat.send("/goal ship it")
+    assert chat.agent.runs == ["ship it"]
+    assert judge.calls == []
+
+
+@pytest.mark.asyncio
+async def test_stop_word_also_drops_a_goal_that_waits_for_the_running_turn(chat, judge):
+    loop = asyncio.get_running_loop()
+
+    def set_then_stop():
+        for text in ("/goal ship it", "/goal stop"):
+            asyncio.run_coroutine_threadsafe(chat.send(text), loop).result(10)
+
+    chat.agent.during[1] = set_then_stop
+    await chat.send("hello")
+    assert chat.agent.runs == ["hello"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("word", ["show", "SHOW"])
+async def test_show_answers_like_status(chat, word):
+    chat.slash("/goal ship it")
+    state = chat.state
+    state.queued_prompts[:] = [chat.goal.next_continuation_prompt()]
+    out = chat.slash(f"/goal {word}")
+    assert out.text == chat.slash("/goal status").text
+    assert "ship it" in out.text
+    assert out.follow_up_prompt is None
+    assert len(state.queued_prompts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        "wait", "wait 123", "WAIT 123 the build", "unwait", "gate", "gate list",
+        "gate add pytest -q", "gate rm 1", "gate clear", "draft", "Draft a new site", "draft\na site",
+    ],
+)
+@pytest.mark.parametrize("with_goal", [True, False])
+async def test_terminal_only_words_change_nothing(chat, args, with_goal):
+    if with_goal:
+        chat.slash("/goal ship it")
+        chat.state.queued_prompts[:] = [chat.goal.next_continuation_prompt()]
+    before = chat.goal.state.to_json() if with_goal else None
+    out = chat.slash(f"/goal {args}")
+    assert f"/goal {args.split()[0].lower()} is not available in the app" in out.text
+    assert out.follow_up_prompt is None
+    if with_goal:
+        assert chat.goal.state.to_json() == before
+        assert chat.id in chat.server._goal_sessions
+        assert len(chat.state.queued_prompts) == 1
+    else:
+        assert not chat.goal.has_goal()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "stop the memory leak", "done means all tests pass", "show me the logs",
+        "waiting list page", "unwait the queue", "gateway tests must pass",
+        "drafting tool for letters",
+    ],
+)
+async def test_sentences_that_start_like_a_command_are_goals(chat, text):
+    out = chat.slash(f"/goal {text}")
+    assert out.follow_up_prompt == text
+    assert chat.goal.state.goal == text
