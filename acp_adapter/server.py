@@ -3047,13 +3047,18 @@ class CloverACPAgent(acp.Agent):
             depth = len(state.queued_prompts)
         return f"No active turn — queued for the next turn. ({depth} queued)"
 
-    def _cmd_queue(self, args: str, state: SessionState) -> str:
+    def _cmd_queue(self, args: str, state: SessionState) -> str | CommandOutcome:
         queued_text = args.strip()
         if not queued_text:
             return "Usage: /queue <prompt>"
         with state.runtime_lock:
             state.queued_prompts.append(queued_text)
             depth = len(state.queued_prompts)
+            # Idle: nothing would ever drain the queue, so start it now. The
+            # rest of the queue runs after that turn.
+            first = None if state.is_running else state.queued_prompts.pop(0)
+        if first is not None:
+            return CommandOutcome(text="Nothing is running, so this starts now.", follow_up_prompt=first)
         return f"Queued for the next turn. ({depth} queued)"
 
     def _cmd_version(self, args: str, state: SessionState) -> str:

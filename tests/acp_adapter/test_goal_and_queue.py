@@ -405,3 +405,33 @@ async def test_card_after_clear_has_no_goal(chat):
         assert out.card["data"]["subgoals"] == []
     assert chat.slash("/subgoal list").card["data"]["criteria"] == []
 
+
+# -- G9: /queue --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/queue", "/q"])
+async def test_queue_on_an_idle_chat_starts_at_once(chat, command):
+    await chat.send(f"{command} do this")
+    assert chat.agent.runs == ["do this"]
+    assert chat.state.queued_prompts == []
+    assert "starts now" in chat.conn.text()
+    assert "Queued" not in chat.conn.text()
+
+
+@pytest.mark.asyncio
+async def test_queue_during_a_turn_waits_for_it(chat):
+    loop = asyncio.get_running_loop()
+    chat.agent.during[1] = lambda: asyncio.run_coroutine_threadsafe(
+        chat.send("/queue second"), loop,
+    ).result(10)
+    await chat.send("first")
+    assert chat.agent.runs == ["first", "second"]
+    assert "Queued for the next turn. (1 queued)" in chat.conn.text()
+
+
+@pytest.mark.asyncio
+async def test_queue_without_text_shows_usage(chat):
+    await chat.send("/queue")
+    assert chat.agent.runs == []
+    assert "Usage: /queue" in chat.conn.text()
