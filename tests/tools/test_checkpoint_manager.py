@@ -1628,3 +1628,414 @@ class TestRestoreBackupSafety:
         assert notes.read_text() == "USER NEW NOTES"
         assert "notes.txt" in (res.get("skipped_unbacked") or [])
         assert res.get("restored_files") == []
+
+
+# =========================================================================
+# Nothing may be deleted or overwritten unless the backup provably holds it
+# =========================================================================
+
+BIG = "USER WORK " + "x" * 2_000_000
+MODES = ["safe", "all", "single"]
+
+
+@pytest.fixture()
+def cap_mgr(checkpoint_base, monkeypatch):
+    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", checkpoint_base)
+    return CheckpointManager(enabled=True, max_file_size_mb=1)
+
+
+def _snap(m, d, reason="one"):
+    assert m._take(str(d), reason) is True
+    return m.list_checkpoints(str(d))[0]["hash"]
+
+
+def _restore(m, d, commit, mode, single):
+    if mode == "single":
+        return m.restore(str(d), commit, file_path=single)
+    return m.restore(str(d), commit, safe=(mode == "safe"))
+
+
+def _nested_repo(path):
+    path.mkdir()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=path, env=env, check=True, capture_output=True,
+        )
+
+    git("init", "-q")
+    (path / "a").write_text("committed")
+    git("add", "a")
+    git("commit", "-qm", "c")
+    (path / "a").write_text("UNCOMMITTED")
+    (path / "b").write_text("UNTRACKED")
+
+
+class TestRestoreOnlyTouchesBackedUpFiles:
+    # -- B1: a file stands where the checkpoint has a folder ----------------
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("kind", ["ignored", "oversize"])
+    def test_unbacked_file_where_checkpoint_has_folder_is_kept(
+        self, cap_mgr, work_dir, mode, kind,
+    ):
+        (work_dir / "d" / "sub").mkdir(parents=True)
+        (work_dir / "d" / "sub" / "f").write_text("old f")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "d")
+        blocker = work_dir / "d"
+        content = BIG if kind == "oversize" else "USER"
+        blocker.write_text(content)
+        if kind == "ignored":
+            (work_dir / ".gitignore").write_text("/d\n")
+        (work_dir / "main.py").write_text("changed")
+
+        res = _restore(cap_mgr, work_dir, base, mode, "d/sub/f")
+
+        assert res["success"] is True
+        assert blocker.is_file() and blocker.read_text() == content
+        key = "skipped_oversize" if kind == "oversize" else "skipped_unbacked"
+        assert res.get(key) == ["d"]
+        assert "d/sub/f" not in (res.get("restored_files") or [])
+        if mode != "single":
+            assert (work_dir / "main.py").read_text() == "print('hello')\n"
+
+    def test_backed_up_file_where_checkpoint_has_folder_is_replaced(self, cap_mgr, work_dir):
+        (work_dir / "d").mkdir()
+        (work_dir / "d" / "f").write_text("old f")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "d")
+        (work_dir / "d").write_text("small")
+
+        assert cap_mgr.restore(str(work_dir), base)["success"] is True
+        assert (work_dir / "d" / "f").read_text() == "old f"
+        backup = cap_mgr.list_checkpoints(str(work_dir))[0]["hash"]
+        assert cap_mgr.restore(str(work_dir), backup)["success"] is True
+        assert (work_dir / "d").read_text() == "small"
+
+    def test_ignored_symlink_where_checkpoint_has_folder_is_kept(
+        self, cap_mgr, work_dir, tmp_path,
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f").write_text("OUTSIDE")
+        (work_dir / "d").mkdir()
+        (work_dir / "d" / "f").write_text("old f")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "d")
+        (work_dir / "d").symlink_to(outside)
+        (work_dir / ".gitignore").write_text("/d\n")
+
+        res = cap_mgr.restore(str(work_dir), base)
+        assert (work_dir / "d").is_symlink()
+        assert (outside / "f").read_text() == "OUTSIDE"
+        assert res["skipped_unbacked"] == ["d"]
+
+    # -- B2: a folder stands where the checkpoint has a file ----------------
+
+    @pytest.mark.parametrize("mode", MODES)
+    @pytest.mark.parametrize("depth", ["x", "x/deep"])
+    def test_nested_repo_where_checkpoint_has_file_is_kept(
+        self, cap_mgr, work_dir, mode, depth,
+    ):
+        (work_dir / "x").write_text("old x")
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "x").unlink()
+        repo = work_dir / depth
+        repo.parent.mkdir(exist_ok=True)
+        _nested_repo(repo)
+        (work_dir / "main.py").write_text("changed")
+
+        res = _restore(cap_mgr, work_dir, base, mode, "x")
+
+        assert res["success"] is True
+        assert (repo / "a").read_text() == "UNCOMMITTED"
+        assert (repo / "b").read_text() == "UNTRACKED"
+        assert (repo / ".git" / "HEAD").exists()
+        assert res["skipped_unbacked"] == ["x"]
+        if mode != "single":
+            assert (work_dir / "main.py").read_text() == "print('hello')\n"
+
+    @pytest.mark.parametrize("name,content", [(".env", "SECRET"), ("big.csv", BIG)])
+    def test_folder_with_one_unbacked_file_is_kept(self, cap_mgr, work_dir, name, content):
+        (work_dir / "x").write_text("old x")
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "x").unlink()
+        (work_dir / "x").mkdir()
+        (work_dir / "x" / "ok").write_text("ok")
+        (work_dir / "x" / name).write_text(content)
+
+        res = cap_mgr.restore(str(work_dir), base)
+        assert (work_dir / "x" / name).read_text() == content
+        assert (work_dir / "x" / "ok").read_text() == "ok"
+        assert "x" in res.get("skipped_unbacked", []) + res.get("skipped_oversize", [])
+
+    def test_checkpointed_nested_repo_replaced_by_file(self, cap_mgr, work_dir):
+        """A checkpoint holds no content for a nested repo, so it has nothing
+        to put back and must not clear the way for it."""
+        _nested_repo(work_dir / "sub")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "sub")
+        (work_dir / "sub").write_text("NOW A FILE")
+        (work_dir / "main.py").write_text("changed")
+
+        assert cap_mgr.restore(str(work_dir), base)["success"] is True
+        assert (work_dir / "sub").read_text() == "NOW A FILE"
+        assert (work_dir / "main.py").read_text() == "print('hello')\n"
+
+    def test_git_init_inside_checkpointed_folder_stays_recoverable(self, cap_mgr, work_dir):
+        (work_dir / "sub").mkdir()
+        (work_dir / "sub" / "a").write_text("v1")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "sub")
+        _nested_repo(work_dir / "sub")
+
+        res = cap_mgr.restore(str(work_dir), base)
+        assert res["success"] is True
+        assert (work_dir / "sub" / "b").read_text() == "UNTRACKED"
+        assert (work_dir / "sub" / ".git" / "HEAD").exists()
+        if (work_dir / "sub" / "a").read_text() != "UNCOMMITTED":
+            backup = cap_mgr.list_checkpoints(str(work_dir))[0]["hash"]
+            cap_mgr.restore(str(work_dir), backup, file_path="sub/a")
+            assert (work_dir / "sub" / "a").read_text() == "UNCOMMITTED"
+
+    # -- proof is by content, not by name ------------------------------------
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_edit_made_after_the_backup_is_kept(self, cap_mgr, work_dir, monkeypatch, mode):
+        target = work_dir / "main.py"
+        base = _snap(cap_mgr, work_dir)
+        target.write_text("before backup")
+        real = cap_mgr._take_detailed
+
+        def take_then_edit(*a, **kw):
+            out = real(*a, **kw)
+            target.write_text("SAVED AFTER BACKUP")
+            return out
+
+        monkeypatch.setattr(cap_mgr, "_take_detailed", take_then_edit)
+        res = _restore(cap_mgr, work_dir, base, mode, "main.py")
+        assert target.read_text() == "SAVED AFTER BACKUP"
+        assert res["skipped_unbacked"] == ["main.py"]
+
+    def test_file_whose_backup_object_is_missing_is_kept(self, cap_mgr, work_dir):
+        import tools.checkpoint_manager as cm
+
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").write_text("ONLY COPY")
+        tip = _snap(cap_mgr, work_dir, "two")
+        store = cm._store_path(cm.CHECKPOINT_BASE)
+        _, oid, _ = cm._run_git(["rev-parse", f"{tip}:main.py"], store, str(work_dir))
+        blob = store / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o600)
+        blob.unlink()
+
+        cap_mgr.restore(str(work_dir), base)
+        if (work_dir / "main.py").read_text() != "ONLY COPY":
+            assert cm._run_git(["cat-file", "-e", oid], store, str(work_dir))[0]
+
+    def test_backup_is_byte_exact_despite_gitattributes(self, cap_mgr, work_dir):
+        (work_dir / ".gitattributes").write_text("*.dat text\n")
+        data = work_dir / "a.dat"
+        data.write_bytes(b"old\n")
+        base = _snap(cap_mgr, work_dir)
+        mixed = b"one\r\ntwo\nthree\r\n"
+        data.write_bytes(mixed)
+
+        assert cap_mgr.restore(str(work_dir), base)["success"] is True
+        assert data.read_bytes() == b"old\n"
+        backup = cap_mgr.list_checkpoints(str(work_dir))[0]["hash"]
+        assert cap_mgr.restore(str(work_dir), backup)["success"] is True
+        assert data.read_bytes() == mixed
+
+    # -- odd names ------------------------------------------------------------
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX byte file names")
+    def test_oversize_file_with_non_utf8_name_is_kept(self, cap_mgr, work_dir):
+        odd = os.path.join(os.fsencode(work_dir), b"caf\xe9.csv")
+        try:
+            with open(odd, "wb") as fh:
+                fh.write(b"old")
+        except OSError:
+            pytest.skip("filesystem requires UTF-8 names")
+        base = _snap(cap_mgr, work_dir)
+        with open(odd, "wb") as fh:
+            fh.write(BIG.encode())
+        (work_dir / "main.py").write_text("changed")
+
+        res = cap_mgr.restore(str(work_dir), base)
+        assert res["success"] is True
+        with open(odd, "rb") as fh:
+            assert fh.read() == BIG.encode()
+        assert (work_dir / "main.py").read_text() == "print('hello')\n"
+        json.dumps(res, ensure_ascii=False).encode("utf-8")
+        assert res["skipped_oversize"] == ["caf\ufffd.csv"]
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+    def test_fifo_where_checkpoint_has_file_is_kept_without_hanging(self, cap_mgr, work_dir):
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").unlink()
+        os.mkfifo(work_dir / "main.py")
+        res = cap_mgr.restore(str(work_dir), base)
+        assert (work_dir / "main.py").is_fifo()
+        assert res["skipped_unbacked"] == ["main.py"]
+
+
+class TestSafeRestorePlanNamesAndLedgers:
+    # -- B3 -------------------------------------------------------------------
+
+    @pytest.mark.skipif(os.name == "nt", reason="names not allowed on Windows")
+    @pytest.mark.parametrize("name", [
+        "\u00e9.txt", 'q".txt', "back\\slash.txt", "new\nline.txt", "tail ", " lead", "tab\t.txt",
+    ])
+    def test_safe_restore_handles_odd_names(self, mgr, work_dir, name):
+        f = work_dir / name
+        f.write_text("v1")
+        base = _snap(mgr, work_dir)
+        f.write_text("v2")
+        mgr.record_agent_write(str(f))
+
+        res = mgr.restore(str(work_dir), base, safe=True)
+        assert res["restored_files"] == [name]
+        assert res["skipped_user_edits"] == []
+        assert f.read_text() == "v1"
+
+    @pytest.mark.skipif(os.name == "nt", reason="backslash is a separator")
+    def test_backslash_name_never_hits_the_slash_path(self, mgr, work_dir):
+        odd, plain = work_dir / "a\\b", work_dir / "a" / "b"
+        plain.parent.mkdir()
+        odd.write_text("odd v1")
+        plain.write_text("plain v1")
+        base = _snap(mgr, work_dir)
+        odd.write_text("odd v2")
+        mgr.record_agent_write(str(odd))
+        plain.write_text("HAND EDIT")
+
+        mgr.restore(str(work_dir), base, safe=True)
+        assert odd.read_text() == "odd v1"
+        assert plain.read_text() == "HAND EDIT"
+
+    def test_safe_restore_brings_back_a_renamed_file(self, mgr, work_dir):
+        old, new = work_dir / "main.py", work_dir / "renamed.py"
+        base = _snap(mgr, work_dir)
+        mgr.record_agent_write(str(old))
+        old.rename(new)
+        mgr.record_agent_write(str(new))
+
+        mgr.restore(str(work_dir), base, safe=True)
+        assert old.read_text() == "print('hello')\n"
+        assert not new.exists()
+
+    # -- B4 -------------------------------------------------------------------
+
+    @pytest.mark.parametrize("chat", ["subfolder", "parent"])
+    def test_ledger_of_enclosing_or_nested_project_is_used(self, mgr, tmp_path, chat):
+        root = tmp_path / "proj"
+        sub = root / "sub"
+        sub.mkdir(parents=True)
+        ((root if chat == "subfolder" else sub) / "Makefile").write_text("m")
+        agent, user = sub / "agent.txt", sub / "user.txt"
+        agent.write_text("a1")
+        user.write_text("u1")
+        cwd = sub if chat == "subfolder" else root
+        base = _snap(mgr, cwd)
+        agent.write_text("a2")
+        mgr.record_agent_write(str(agent))
+        user.write_text("HAND EDIT")
+
+        res = mgr.restore(str(cwd), base, safe=True)
+        assert agent.read_text() == "a1"
+        assert user.read_text() == "HAND EDIT"
+        prefix = "" if chat == "subfolder" else "sub/"
+        assert res["skipped_user_edits"] == [prefix + "user.txt"]
+
+    def test_subfolder_without_agent_edits_keeps_hand_edits(self, mgr, tmp_path):
+        root = tmp_path / "proj"
+        sub = root / "sub"
+        sub.mkdir(parents=True)
+        (root / "Makefile").write_text("m")
+        (sub / "user.txt").write_text("u1")
+        base = _snap(mgr, sub)
+        mgr.record_agent_write(str(root / "Makefile"))
+        (sub / "user.txt").write_text("HAND EDIT")
+
+        mgr.restore(str(sub), base, safe=True)
+        assert (sub / "user.txt").read_text() == "HAND EDIT"
+
+    # -- safe mode must not clear a user's file out of an agent file's way ----
+
+    def test_safe_restore_keeps_user_file_in_the_way_of_agent_folder(self, mgr, work_dir):
+        (work_dir / "d").mkdir()
+        f = work_dir / "d" / "f"
+        f.write_text("v1")
+        base = _snap(mgr, work_dir)
+        mgr.record_agent_write(str(f))
+        shutil.rmtree(work_dir / "d")
+        (work_dir / "d").write_text("USER FILE")
+
+        res = mgr.restore(str(work_dir), base, safe=True)
+        assert (work_dir / "d").read_text() == "USER FILE"
+        assert "d" in res["skipped_user_edits"]
+
+    def test_safe_restore_keeps_user_folder_in_the_way_of_agent_file(self, mgr, work_dir):
+        x = work_dir / "x"
+        x.write_text("v1")
+        base = _snap(mgr, work_dir)
+        mgr.record_agent_write(str(x))
+        x.unlink()
+        x.mkdir()
+        (x / "mine").write_text("USER FILE")
+
+        res = mgr.restore(str(work_dir), base, safe=True)
+        assert (x / "mine").read_text() == "USER FILE"
+        assert "x/mine" in res["skipped_user_edits"]
+
+    # -- N6 / N7 ----------------------------------------------------------------
+
+    @pytest.mark.skipif(
+        os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="needs enforced POSIX permissions",
+    )
+    def test_partial_restore_says_what_changed(self, mgr, work_dir):
+        ro = work_dir / "ro"
+        ro.mkdir()
+        (ro / "a.txt").write_text("v1")
+        base = _snap(mgr, work_dir)
+        for path, text in [(ro / "a.txt", "agent"), (work_dir / "main.py", "agent"),
+                           (work_dir / "new.txt", "agent new")]:
+            path.write_text(text)
+            mgr.record_agent_write(str(path))
+        ro.chmod(0o555)
+        try:
+            res = mgr.restore(str(work_dir), base, safe=True)
+        finally:
+            ro.chmod(0o755)
+
+        assert res["success"] is False
+        assert res["partial"] is True
+        assert res["removed_files"] == ["new.txt"]
+        assert res["restored_files"] == ["main.py"]
+        assert res["not_restored"] == ["ro/a.txt"]
+        backup = mgr.list_checkpoints(str(work_dir))[0]["hash"]
+        for part in ("new.txt", "main.py", "ro/a.txt", backup[:8]):
+            assert part in res["error"]
+
+    def test_find_checkpoint_sees_one_pushed_past_the_list_by_the_backup(
+        self, work_dir, checkpoint_base, monkeypatch,
+    ):
+        monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", checkpoint_base)
+        m = CheckpointManager(enabled=True, max_snapshots=3)
+        for i in range(3):
+            (work_dir / "main.py").write_text(f"v{i}")
+            _snap(m, work_dir, f"s{i}")
+        oldest = m.list_checkpoints(str(work_dir))[-1]["hash"]
+        (work_dir / "main.py").write_text("latest")
+        assert m.restore(str(work_dir), oldest)["success"] is True
+        assert oldest not in [c["hash"] for c in m.list_checkpoints(str(work_dir))]
+
+        found = m.find_checkpoint(str(work_dir), oldest[:7])
+        assert found and found["hash"] == oldest and found["reason"] == "s0"
+        assert m.find_checkpoint(str(work_dir), "--all") is None
+        assert m.find_checkpoint(str(work_dir), "0" * 40) is None
