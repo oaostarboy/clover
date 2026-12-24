@@ -821,10 +821,12 @@ def crash():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["reported", "raised", "executor", "check"])
+@pytest.mark.parametrize("how", ["reported", "partial", "error", "raised", "executor", "check"])
 async def test_a_failed_goal_turn_is_said(app, judge, monkeypatch, how):
     if how == "reported":
         app.agent.extra = {"failed": True}
+    elif how in ("partial", "error"):
+        app.agent.extra = {"failed": False, how: "broke off"}
     elif how == "raised":
         app.agent.during[1] = crash
     elif how == "executor":

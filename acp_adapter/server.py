@@ -2671,7 +2671,9 @@ class CloverACPAgent(acp.Agent):
             self._forget_interrupt(state)
 
         # An interrupted or failed turn is no work to check; the goal stays active.
-        if result.get("failed") and not interrupted:
+        # Turns that broke off can say only ``partial`` or ``error``.
+        failed = any(result.get(key) for key in ("failed", "partial", "error"))
+        if failed and not interrupted:
             await self._tell_goal_failed(session_id, "the last turn")
         elif session_id in self._goal_sessions and not interrupted:
             decision = None
