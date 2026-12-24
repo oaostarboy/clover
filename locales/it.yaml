@@ -295,6 +295,8 @@ Future messages in this room will use that transcript until `/reset` or another 
     kept_user_edits:       "↷ Le tue modifiche manuali sono state conservate: {files}\nUsa /rollback <N> --all per ripristinare anche quelle."
     kept_oversize:         "↷ Conservato (troppo grande per i checkpoint, nessuna copia salvata a cui tornare): {files}"
     kept_unbacked:         "↷ Conservato (non presente nel backup di sicurezza): {files}"
+    nothing_restored:      "⚠️ Nessun file ripristinato dal checkpoint {hash}."
+    not_restorable:        "⚠️ Non ripristinabile (i checkpoint non salvano i repository git annidati): {files}"
     failed_deletes:        "⚠️ Impossibile rimuovere (lasciato al suo posto): {files}"
     restore_failed:        "❌ {error}"
 

@@ -28,6 +28,7 @@ from tools.checkpoint_manager import (
     store_status,
     clear_all,
     clear_legacy,
+    nothing_restored,
 )
 
 
@@ -1788,14 +1789,95 @@ class TestRestoreOnlyTouchesBackedUpFiles:
         assert cap_mgr.restore(str(work_dir), backup)["success"] is True
         assert (work_dir / "x" / "y" / "f").read_text() == "small"
 
-    def test_deleted_nested_repo_is_not_reported_as_kept(self, cap_mgr, work_dir):
+    @pytest.mark.parametrize("mode", MODES)
+    def test_deleted_nested_repo_is_reported_as_not_restorable(self, cap_mgr, work_dir, mode):
         _nested_repo(work_dir / "sub")
         base = _snap(cap_mgr, work_dir)
         shutil.rmtree(work_dir / "sub")
         (work_dir / "main.py").write_text("changed")
-        res = cap_mgr.restore(str(work_dir), base)
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        res = _restore(cap_mgr, work_dir, base, mode, "sub")
         assert res["success"] is True
+        assert res["not_restorable"] == ["sub"]
+        assert res["restored_files"] == ([] if mode == "single" else ["main.py"])
+        # It is gone, so it was not "kept".
         assert "skipped_unbacked" not in res
+        assert not res.get("skipped_user_edits")
+
+    def test_only_a_deleted_nested_repo_changed(self, cap_mgr, work_dir):
+        _nested_repo(work_dir / "sub")
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "sub")
+        res = cap_mgr.restore(str(work_dir), base, safe=True)
+        assert res["not_restorable"] == ["sub"]
+        assert res["skipped_user_edits"] == []
+        assert nothing_restored(res)
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_unchanged_nested_repo_is_not_mentioned(self, cap_mgr, work_dir, mode):
+        _nested_repo(work_dir / "sub")
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").write_text("changed")
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        res = _restore(cap_mgr, work_dir, base, mode, "main.py")
+        assert res["success"] is True
+        assert "not_restorable" not in res
+        assert not nothing_restored(res)
+
+    def test_restore_checks_each_small_group_right_before_writing_it(
+        self, cap_mgr, work_dir, monkeypatch,
+    ):
+        """A save made while an earlier group is written must be kept."""
+        import tools.checkpoint_manager as cm
+
+        names = [f"f{i:02}.txt" for i in range(cm._RESTORE_GROUP_FILES * 2 + 5)]
+        for name in names:
+            (work_dir / name).write_text("v1")
+        base = _snap(cap_mgr, work_dir)
+        for name in names:
+            (work_dir / name).write_text("v2")
+
+        real, groups = cm._run_git, []
+
+        def edit_during_first_write(args, *a, **kw):
+            if args[0] == "checkout":
+                groups.append(args[3:])
+                if len(groups) == 1:
+                    (work_dir / names[-1]).write_text("LATE EDIT")
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", edit_during_first_write)
+        res = cap_mgr.restore(str(work_dir), base)
+        assert len(groups) == 3
+        assert (work_dir / names[-1]).read_text() == "LATE EDIT"
+        assert res["skipped_unbacked"] == [names[-1]]
+        assert all((work_dir / n).read_text() == "v1" for n in names[:-1])
+
+    @pytest.mark.parametrize("big", ["on disk", "in checkpoint"])
+    def test_large_files_are_restored_in_separate_groups(
+        self, cap_mgr, work_dir, monkeypatch, big,
+    ):
+        import tools.checkpoint_manager as cm
+
+        monkeypatch.setattr(cm, "_RESTORE_GROUP_BYTES", 1000)
+        old, new = (("s", "L" * 900) if big == "on disk" else ("L" * 900, "s"))
+        for name in "abc":
+            (work_dir / name).write_text(old)
+        base = _snap(cap_mgr, work_dir)
+        for name in "abc":
+            (work_dir / name).write_text(new)
+        real, groups = cm._run_git, []
+
+        def record(args, *a, **kw):
+            if args[0] == "checkout":
+                groups.append(args[3:])
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", record)
+        assert cap_mgr.restore(str(work_dir), base)["success"] is True
+        assert groups == [["a"], ["b"], ["c"]]
+        assert [(work_dir / n).read_text() for n in "abc"] == [old] * 3
 
     def test_checkpointed_nested_repo_replaced_by_file(self, cap_mgr, work_dir):
         """A checkpoint holds no content for a nested repo, so it has nothing

@@ -537,6 +537,44 @@ def test_rollback_list_and_restore(monkeypatch):
     assert restore_calls == [{"hash": "abcdef1234567890", "safe": True}]
 
 
+@pytest.mark.parametrize(
+    ("restored_files", "headline", "restored"),
+    [([], "Nothing was restored from checkpoint", False), (["a"], "Restored checkpoint", True)],
+)
+def test_rollback_headline_is_true_when_everything_was_kept(
+    monkeypatch, tmp_path, restored_files, headline, restored,
+):
+    """Real checkpoint manager: the first line must match what happened."""
+    import tools.checkpoint_manager as cm
+    from clover_cli import config
+
+    monkeypatch.setattr(cm, "CHECKPOINT_BASE", tmp_path / "store")
+    monkeypatch.setattr(config, "load_config", lambda: {"checkpoints": {"enabled": True}})
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a").write_text("v1")
+    (work / "x").write_text("checkpointed")
+    mgr = cm.CheckpointManager(enabled=True)
+    assert mgr._take(str(work), "one") is True
+    # Now ignored: the safety backup cannot hold it, so it must be kept.
+    (work / "x").unlink()
+    (work / "x").mkdir()
+    (work / "x" / "secret.log").write_text("USER")
+    (work / ".gitignore").write_text("*.log\n")
+    if restored_files:
+        (work / "a").write_text("v2")
+
+    acp_agent, state, _fake, _conn, _db = make_agent()
+    state.cwd = str(work)
+    out = acp_agent._execute_slash_command("/rollback 1 --all --confirm", state)
+    assert out.text.splitlines()[0].startswith(headline)
+    assert "Kept unbacked files (not in safety backup): x" in out.text
+    assert out.card["data"]["restored"] is restored
+    assert (out.card["data"]["restoredId"] is not None) is restored
+    assert out.card["data"]["restored_files"] == restored_files
+    assert (work / "x" / "secret.log").read_text() == "USER"
+
+
 @pytest.mark.asyncio
 async def test_busy_mode_picker_and_queue_behavior():
     acp_agent, state, fake, _conn, _db = make_agent()

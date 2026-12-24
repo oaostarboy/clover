@@ -295,6 +295,8 @@ Future messages in this room will use that transcript until `/reset` or another 
     kept_user_edits:       "↷ Jou handwysigings is behou: {files}\nGebruik /rollback <N> --all om dié ook te herstel."
     kept_oversize:         "↷ Behou (te groot vir kontrolepunte, geen gestoorde kopie om na terug te keer nie): {files}"
     kept_unbacked:         "↷ Behou (nie in die veiligheidsrugsteun nie): {files}"
+    nothing_restored:      "⚠️ Geen lêers is van kontrolepunt {hash} herstel nie."
+    not_restorable:        "⚠️ Kan nie herstel word nie (geneste git-bewaarplekke word nie in kontrolepunte gestoor nie): {files}"
     failed_deletes:        "⚠️ Kon nie verwyder nie (in plek gelaat): {files}"
     restore_failed:        "❌ {error}"
 

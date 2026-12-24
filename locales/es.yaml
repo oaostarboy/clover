@@ -292,6 +292,8 @@ gateway:
     kept_user_edits:       "↷ Se conservaron tus ediciones manuales: {files}\nUsa /rollback <N> --all para restaurarlas también."
     kept_oversize:         "↷ Conservado (demasiado grande para los checkpoints, no hay copia guardada a la que revertir): {files}"
     kept_unbacked:         "↷ Conservado (no está en la copia de seguridad): {files}"
+    nothing_restored:      "⚠️ No se restauró ningún archivo del checkpoint {hash}."
+    not_restorable:        "⚠️ No se puede restaurar (los checkpoints no guardan repositorios git anidados): {files}"
     failed_deletes:        "⚠️ No se pudo eliminar (se dejó en su lugar): {files}"
     restore_failed:        "❌ {error}"
 

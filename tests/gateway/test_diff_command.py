@@ -48,6 +48,63 @@ def _git(repo, *args):
                         "PATH": __import__("os").environ["PATH"]})
 
 
+@pytest.mark.asyncio
+async def test_rollback_does_not_claim_a_restore_when_everything_was_kept(
+    tmp_path, monkeypatch, capsys,
+):
+    """Real store: a deleted nested repo cannot come back, so nothing did.
+
+    Covers the three non-app surfaces, which share the engine's answer.
+    """
+    from types import SimpleNamespace
+
+    from clover_cli.cli_commands_mixin import CLICommandsMixin
+    from tui_gateway import server
+
+    monkeypatch.setattr(cpm, "CHECKPOINT_BASE", tmp_path / "store")
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    (work / "main.py").write_text("v1", encoding="utf-8")
+    _git(work / "sub", "init", "-q")
+    (work / "sub" / "f").write_text("x", encoding="utf-8")
+    _git(work / "sub", "add", "-A")
+    _git(work / "sub", "commit", "-q", "-m", "c")
+    mgr = cpm.CheckpointManager(enabled=True)
+    assert mgr.ensure_checkpoint(str(work), "one")
+    shutil.rmtree(work / "sub")
+    monkeypatch.setenv("TERMINAL_CWD", str(work))
+    monkeypatch.setattr(
+        gateway_run, "_load_gateway_config", lambda: {"checkpoints": {"enabled": True}},
+    )
+
+    msg = await _runner()._handle_rollback_command(_event("/rollback 1"))
+    assert msg.startswith("⚠️ No files were restored")
+    assert msg.splitlines()[-1].endswith(": sub")
+
+    # The first rollback saved a backup, so "one" is now number 2.
+    cli = object.__new__(type("Cli", (CLICommandsMixin,), {}))
+    cli.agent = SimpleNamespace(_checkpoint_mgr=mgr)
+    cli.conversation_history = [{"role": "user", "content": "hi"}]
+    cli._resolve_checkpoint_ref = lambda ref, cps: cps[int(ref) - 1]["hash"]
+    cli.undo_last = lambda **_kw: pytest.fail("chat undone although no file changed")
+    cli._handle_rollback_command("/rollback 2")
+    out = "".join(capsys.readouterr())  # tui_gateway.server redirects stdout
+    assert "No files were restored" in out
+    assert "sub" in out
+    assert "Restored to checkpoint" not in out
+
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]
+    session = {"history": list(history), "running": False}
+    monkeypatch.setattr(server, "_sess", lambda *_a: (session, None))
+    monkeypatch.setattr(server, "_with_checkpoints", lambda _s, fn: fn(mgr, str(work)))
+    resp = server.handle_request({
+        "id": "1", "method": "rollback.restore", "params": {"session_id": "s", "hash": "2"},
+    })
+    assert resp["result"]["restored_files"] == []
+    assert resp["result"]["not_restorable"] == ["sub"]
+    assert session["history"] == history
+
+
 @pytest.fixture()
 def repo(tmp_path, monkeypatch):
     d = tmp_path / "repo"

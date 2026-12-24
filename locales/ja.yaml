@@ -295,6 +295,8 @@ Future messages in this room will use that transcript until `/reset` or another 
     kept_user_edits:       "↷ 手動編集は保持されました: {files}\nそれらも復元するには /rollback <N> --all を使用してください。"
     kept_oversize:         "↷ 保持しました（チェックポイントには大きすぎるため、戻せる保存コピーがありません）: {files}"
     kept_unbacked:         "↷ 保持しました（安全バックアップに含まれていません）: {files}"
+    nothing_restored:      "⚠️ チェックポイント {hash} から復元されたファイルはありません。"
+    not_restorable:        "⚠️ 復元できません（入れ子の git リポジトリはチェックポイントに保存されません）: {files}"
     failed_deletes:        "⚠️ 削除できませんでした（そのまま残っています）: {files}"
     restore_failed:        "❌ {error}"
 

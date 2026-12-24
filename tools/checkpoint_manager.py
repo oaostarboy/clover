@@ -372,6 +372,39 @@ def _display_path(rel: str) -> str:
     return rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
+# Files are checked and then written in groups this small, so that little time
+# passes between the last look at a file and git replacing it.
+_RESTORE_GROUP_FILES = 20
+_RESTORE_GROUP_BYTES = 4 * 1024 * 1024
+
+
+def _restore_groups(rels: List[str], weights: Dict[str, int]) -> List[List[str]]:
+    """Split *rels* into groups limited by file count and total bytes."""
+    groups: List[List[str]] = []
+    size = 0
+    for rel in rels:
+        weight = weights.get(rel, 0)
+        if (
+            not groups
+            or len(groups[-1]) >= _RESTORE_GROUP_FILES
+            or size + weight > _RESTORE_GROUP_BYTES
+        ):
+            groups.append([])
+            size = 0
+        groups[-1].append(rel)
+        size += weight
+    return groups
+
+
+def nothing_restored(result: Dict) -> bool:
+    """Whether a successful :meth:`CheckpointManager.restore` changed no file.
+
+    Callers must not say "restored" then: every file was kept, already
+    matched, or could not be brought back.
+    """
+    return bool(result.get("success")) and result.get("restored_files") == []
+
+
 def _intact_blobs(oids: Set[str], store: Path, working_dir: str) -> Set[str]:
     """The subset of *oids* whose stored content can be read back exactly.
 
@@ -1420,6 +1453,16 @@ class CheckpointManager:
         Other paths are left alone and listed in ``skipped_unbacked`` or
         ``skipped_oversize``. If git fails midway the result has ``partial``
         and lists what was and was not changed.
+
+        A checkpoint only points at a nested git repo; it does not store the
+        repo's files. Nested repos that differ from the checkpoint (deleted,
+        replaced, on another commit) are listed in ``not_restorable``.
+
+        Known limit: a file is checked right before git replaces it, but git
+        cannot do both in one step. Something saved in that gap is overwritten
+        and is not in the backup. Small groups (``_RESTORE_GROUP_FILES``,
+        ``_RESTORE_GROUP_BYTES``) keep the gap to milliseconds on a normal
+        disk; one very large file or a slow disk makes it longer.
         """
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
@@ -1448,6 +1491,7 @@ class CheckpointManager:
         kept_oversize: List[str] = []
         kept_unbacked: List[str] = []
         failed_deletes: List[str] = []
+        not_restorable: List[str] = []
         restore_paths: Optional[List[str]] = None
         if safe and not file_path:
             plan = self._safe_restore_plan(abs_dir, commit_hash)
@@ -1459,16 +1503,29 @@ class CheckpointManager:
                 restore_paths = None
             else:
                 restore_paths = plan["restore"]
-                skipped_user_edits = [_display_path(r) for r in plan["skipped"]]
+                nested = self._nested_repos_in(store, abs_dir, commit_hash, plan["skipped"])
+                not_restorable = [_display_path(r) for r in plan["skipped"] if r in nested]
+                # A nested repo that is gone was not "kept".
+                skipped_user_edits = [
+                    _display_path(r) for r in plan["skipped"]
+                    if r not in nested or os.path.lexists(Path(abs_dir) / r)
+                ]
                 if not restore_paths:
+                    if skipped_user_edits:
+                        why = "nothing to restore (all changed files were user-edited)"
+                    elif not_restorable:
+                        why = "nothing could be restored"
+                    else:
+                        why = "nothing to restore (files already match)"
                     return {
                         "success": True,
                         "restored_to": commit_hash[:8],
-                        "reason": "nothing to restore (all changed files were user-edited)",
+                        "reason": why,
                         "directory": abs_dir,
                         "restored_files": [],
                         "skipped_user_edits": skipped_user_edits,
                         "skipped_oversize": [],
+                        **({"not_restorable": not_restorable} if not_restorable else {}),
                     }
 
         # Take a pre-rollback snapshot so you can undo the undo.
@@ -1629,6 +1686,7 @@ class CheckpointManager:
         # In safe mode only Clover-authored files may make way for a restored one.
         may_replace = None if restore_paths is None else set(restore_paths)
         checkout_targets: List[str] = []
+        weights: Dict[str, int] = {}
         for rel in wanted:
             obstacle = proof.obstacle(rel)
             if target_entries[rel][1] != "blob":
@@ -1637,6 +1695,9 @@ class CheckpointManager:
                 here = abs_dir_path / (obstacle or rel)
                 if os.path.lexists(here) and (here.is_symlink() or not here.is_dir()):
                     _keep(obstacle or rel, "unbacked")
+                # The backup shows how the repo stands now.
+                if backup_entries.get(rel) != target_entries[rel]:
+                    not_restorable.append(_display_path(rel))
                 continue
             if proof.unchanged(rel, target_entries[rel]):
                 continue
@@ -1651,6 +1712,11 @@ class CheckpointManager:
                 )
                 continue
             checkout_targets.append(rel)
+            for f in files:
+                try:
+                    weights[rel] = weights.get(rel, 0) + (abs_dir_path / f).lstat().st_size
+                except OSError:
+                    pass
 
         delete_targets: List[str] = []
         for rel in unwanted:
@@ -1704,13 +1770,25 @@ class CheckpointManager:
                 failed_deletes.append(_display_path(rel))
 
         ok, err = True, ""
-        BATCH = 200
-        planned, checkout_targets = checkout_targets, []
-        for i in range(0, len(planned), BATCH):
-            # Same second look, for every file this batch would replace.
+        if len(checkout_targets) > 1:
+            # What git has to write takes time too. Sizes only shape the
+            # groups, so go on without them if git cannot tell.
+            ok_sizes, sizes_out, _ = _run_git(
+                ["ls-tree", "-r", "-l", "-z", commit_hash],
+                store, abs_dir, timeout=_GIT_TIMEOUT * 2, raw=True,
+            )
+            for raw in sizes_out.split("\x00") if ok_sizes else ():
+                meta, _sep, rel = raw.partition("\t")
+                size = meta.split()[-1:]
+                if size and size[0].isdigit():
+                    weights[rel] = weights.get(rel, 0) + int(size[0])
+        groups = _restore_groups(checkout_targets, weights)
+        checkout_targets = []
+        for n, group in enumerate(groups, 1):
+            # Same second look, for every file this group would replace.
             now = _fresh_proof()
             batch: List[str] = []
-            for rel in planned[i:i + BATCH]:
+            for rel in group:
                 victim, late_reason, _files = _blocker(now, rel)
                 if late_reason:
                     _keep(victim, late_reason)
@@ -1725,7 +1803,7 @@ class CheckpointManager:
                 index_file=index_file,
             )
             if not ok:
-                checkout_targets.extend(planned[i + BATCH:])
+                checkout_targets.extend(rel for later in groups[n:] for rel in later)
                 break
 
         if not ok:
@@ -1765,6 +1843,7 @@ class CheckpointManager:
                 "skipped_oversize": kept_oversize,
                 **({"skipped_unbacked": kept_unbacked} if kept_unbacked else {}),
                 **({"failed_deletes": failed_deletes} if failed_deletes else {}),
+                **({"not_restorable": not_restorable} if not_restorable else {}),
             }
 
         ok2, reason_out, _ = _run_git(
@@ -1793,12 +1872,28 @@ class CheckpointManager:
                 result["skipped_unbacked"] = kept_unbacked
             if failed_deletes:
                 result["failed_deletes"] = failed_deletes
-        elif kept_oversize or kept_unbacked:
+        elif kept_oversize or kept_unbacked or not_restorable:
             result["skipped_oversize"] = kept_oversize
             if kept_unbacked:
                 result["skipped_unbacked"] = kept_unbacked
             result["restored_files"] = [_display_path(r) for r in checkout_targets]
+        if not_restorable:
+            result["not_restorable"] = not_restorable
         return result
+
+    @staticmethod
+    def _nested_repos_in(
+        store: Path, abs_dir: str, commit_hash: str, rels: List[str],
+    ) -> Set[str]:
+        """Which of *rels* the checkpoint holds only as a nested-repo pointer."""
+        if not rels:
+            return set()
+        ok, out, _ = _run_git(
+            ["ls-tree", "-r", "-z", commit_hash],
+            store, abs_dir, timeout=_GIT_TIMEOUT * 2, raw=True,
+        )
+        entries = _parse_ls_tree_z(out) if ok else {}
+        return {rel for rel in rels if rel in entries and entries[rel][1] != "blob"}
 
     def get_working_dir_for_path(self, file_path: str) -> str:
         """Resolve a file path to its working directory for checkpointing."""

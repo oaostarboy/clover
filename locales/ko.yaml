@@ -295,6 +295,8 @@ Future messages in this room will use that transcript until `/reset` or another 
     kept_user_edits:       "↷ 직접 수정한 내용은 유지되었습니다: {files}\n해당 파일도 복원하려면 /rollback <N> --all 을 사용하세요."
     kept_oversize:         "↷ 유지됨 (체크포인트에 저장하기엔 너무 커서 되돌릴 저장본이 없습니다): {files}"
     kept_unbacked:         "↷ 유지됨 (안전 백업에 없음): {files}"
+    nothing_restored:      "⚠️ 체크포인트 {hash}에서 복원된 파일이 없습니다."
+    not_restorable:        "⚠️ 복원할 수 없음 (중첩된 git 저장소는 체크포인트에 저장되지 않음): {files}"
     failed_deletes:        "⚠️ 제거할 수 없었습니다 (그대로 남아 있음): {files}"
     restore_failed:        "❌ {error}"
 

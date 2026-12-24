@@ -1561,11 +1561,21 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
     skipped_oversize = list(res.get("skipped_oversize") or [])
     skipped_unbacked = list(res.get("skipped_unbacked") or [])
     failed_deletes = list(res.get("failed_deletes") or [])
+    not_restorable = list(res.get("not_restorable") or [])
+    # Never say "restored" when every file was kept or could not be brought back.
+    nothing_restored = ok and res.get("restored_files") == []
     backup_failed = bool(res.get("backup_failed"))
-    has_warnings = bool(skipped_user_edits or skipped_oversize or skipped_unbacked or failed_deletes)
+    has_warnings = bool(
+        skipped_user_edits or skipped_oversize or skipped_unbacked or failed_deletes or not_restorable
+    )
 
     if ok:
-        lines = [f"Restored checkpoint {short_id}."]
+        if not nothing_restored:
+            lines = [f"Restored checkpoint {short_id}."]
+        elif has_warnings:
+            lines = [f"Nothing was restored from checkpoint {short_id}."]
+        else:
+            lines = [f"Nothing to restore: the files already match checkpoint {short_id}."]
         if skipped_user_edits:
             lines.append(f"Kept user-edited files: {_format_path_summary(skipped_user_edits)}")
         if skipped_oversize:
@@ -1578,8 +1588,16 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
             )
         if failed_deletes:
             lines.append(f"Could not delete files: {_format_path_summary(failed_deletes)}")
+        if not_restorable:
+            lines.append(
+                "Not restorable (nested git repos, checkpoints do not store them): "
+                f"{_format_path_summary(not_restorable)}"
+            )
         text = "\n".join(lines)
-        summary = f"Restored {short_id} (with warnings)" if has_warnings else f"Restored {short_id}"
+        if nothing_restored:
+            summary = "Nothing restored" if has_warnings else "Nothing to restore"
+        else:
+            summary = f"Restored {short_id} (with warnings)" if has_warnings else f"Restored {short_id}"
     else:
         text = f"Rollback failed: {res.get('error', 'unknown error')}"
         summary = "Backup failed — aborted" if backup_failed else "Restore failed"
@@ -1589,8 +1607,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
         "enabled": True,
         "cwd": cwd,
         "checkpoints": cp_items,
-        "restored": ok,
-        "restoredId": short_id if ok else None,
+        "restored": ok and not nothing_restored,
+        "restoredId": short_id if ok and not nothing_restored else None,
         "confirmed": True,
         "restoreAll": restore_all,
         "backupFailed": backup_failed,
@@ -1602,6 +1620,8 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
     }
     if skipped_unbacked:
         card_data["skipped_unbacked"] = skipped_unbacked
+    if not_restorable:
+        card_data["not_restorable"] = not_restorable
     if "restored_files" in res:
         card_data["restored_files"] = list(res.get("restored_files") or [])
     if not ok:

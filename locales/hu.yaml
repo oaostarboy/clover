@@ -295,6 +295,8 @@ Future messages in this room will use that transcript until `/reset` or another 
     kept_user_edits:       "↷ A kézi szerkesztéseid megmaradtak: {files}\nHasználd a /rollback <N> --all parancsot, hogy azokat is visszaállítsd."
     kept_oversize:         "↷ Megtartva (túl nagy az ellenőrzőpontokhoz, nincs tárolt másolat, amire vissza lehetne állni): {files}"
     kept_unbacked:         "↷ Megtartva (nincs benne a biztonsági mentésben): {files}"
+    nothing_restored:      "⚠️ Egyetlen fájl sem lett visszaállítva a(z) {hash} ellenőrzőpontból."
+    not_restorable:        "⚠️ Nem állítható vissza (az ellenőrzőpontok nem tárolják a beágyazott git tárolókat): {files}"
     failed_deletes:        "⚠️ Nem sikerült eltávolítani (a helyén maradt): {files}"
     restore_failed:        "❌ {error}"
 

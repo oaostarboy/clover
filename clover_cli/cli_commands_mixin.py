@@ -155,8 +155,13 @@ class CLICommandsMixin:
             safe=not restore_all and not file_path,
         )
         if result["success"]:
-            if file_path and result.get("restored_files") == []:
+            from tools.checkpoint_manager import nothing_restored
+
+            unchanged = nothing_restored(result)
+            if unchanged and file_path:
                 print(f"  ⚠️ {file_path} was not restored:")
+            elif unchanged:
+                print(f"  ⚠️ No files were restored from checkpoint {result['restored_to']}.")
             elif file_path:
                 print(f"  ✅ Restored {file_path} from checkpoint {result['restored_to']}: {result['reason']}")
             else:
@@ -182,6 +187,13 @@ class CLICommandsMixin:
                 shown = ", ".join(failed[:5])
                 more = f" (+{len(failed) - 5} more)" if len(failed) > 5 else ""
                 print(f"  ⚠️ Could not remove (left in place): {shown}{more}")
+            nested = result.get("not_restorable") or []
+            if nested:
+                shown = ", ".join(nested[:5])
+                more = f" (+{len(nested) - 5} more)" if len(nested) > 5 else ""
+                print(f"  ⚠️ Not restorable (nested git repos, checkpoints do not store them): {shown}{more}")
+            if unchanged:
+                return
             print("  A pre-rollback snapshot was saved automatically.")
 
             # Also undo the last conversation turn so the agent's context
