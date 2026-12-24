@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import time
+import zlib
 import pytest
 from pathlib import Path
 from unittest.mock import patch
@@ -1859,6 +1860,78 @@ class TestRestoreOnlyTouchesBackedUpFiles:
         cap_mgr.restore(str(work_dir), base)
         if (work_dir / "main.py").read_text() != "ONLY COPY":
             assert cm._run_git(["cat-file", "-e", oid], store, str(work_dir))[0]
+
+    @pytest.mark.parametrize("damage", ["truncated", "zeroed-tail", "other-content"])
+    def test_file_whose_backup_object_is_damaged_is_kept(self, cap_mgr, work_dir, damage):
+        """An object that exists but cannot be read back is not a backup."""
+        import tools.checkpoint_manager as cm
+
+        victim, fine = work_dir / "main.py", work_dir / "z.txt"
+        fine.write_text("z1")
+        base = _snap(cap_mgr, work_dir)
+        content = os.urandom(4000).hex()
+        victim.write_text(content)
+        fine.write_text("z2")
+        tip = _snap(cap_mgr, work_dir, "two")
+        store = cm._store_path(cm.CHECKPOINT_BASE)
+        _, oid, _ = cm._run_git(["rev-parse", f"{tip}:main.py"], store, str(work_dir))
+        blob = store / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o600)
+        raw = blob.read_bytes()
+        blob.write_bytes({
+            "truncated": raw[:len(raw) // 2],
+            "zeroed-tail": raw[:-20] + bytes(20),
+            "other-content": zlib.compress(b"blob %d\0" % len(content) + b"z" * len(content)),
+        }[damage])
+
+        res = cap_mgr.restore(str(work_dir), base)
+        assert victim.read_text() == content
+        assert res["skipped_unbacked"] == ["main.py"]
+        assert fine.read_text() == "z1"  # one bad object does not block the rest
+
+    def test_damaged_target_object_changes_nothing(self, cap_mgr, work_dir):
+        import tools.checkpoint_manager as cm
+
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "main.py").write_text("agent")
+        cap_mgr.record_agent_write(str(work_dir / "main.py"))
+        (work_dir / "new.txt").write_text("agent new")
+        cap_mgr.record_agent_write(str(work_dir / "new.txt"))
+        store = cm._store_path(cm.CHECKPOINT_BASE)
+        _, oid, _ = cm._run_git(["rev-parse", f"{base}:main.py"], store, str(work_dir))
+        blob = store / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o600)
+        blob.write_bytes(blob.read_bytes()[:10])
+
+        res = cap_mgr.restore(str(work_dir), base, safe=True)
+        assert res["success"] is False
+        assert (work_dir / "main.py").read_text() == "agent"
+        assert (work_dir / "new.txt").read_text() == "agent new"
+
+    @pytest.mark.parametrize("mode", [*MODES, "delete"])
+    def test_edit_made_after_the_plan_is_kept(self, cap_mgr, work_dir, monkeypatch, mode):
+        """The plan reads the whole store; files saved meanwhile must survive."""
+        import tools.checkpoint_manager as cm
+
+        base = _snap(cap_mgr, work_dir)
+        target = work_dir / ("new.py" if mode == "delete" else "main.py")
+        target.write_text("agent")
+        cap_mgr.record_agent_write(str(target))
+        real, calls = cm._intact_blobs, []
+
+        def verify_then_edit(*a, **kw):
+            out = real(*a, **kw)
+            calls.append(1)
+            if len(calls) == 2:  # the last step before files are changed
+                target.write_text("LATE EDIT")
+            return out
+
+        monkeypatch.setattr(cm, "_intact_blobs", verify_then_edit)
+        res = _restore(cap_mgr, work_dir, base, "safe" if mode == "delete" else mode, "main.py")
+        assert len(calls) == 2
+        assert target.read_text() == "LATE EDIT"
+        assert res["skipped_unbacked"] == [target.name]
+        assert res["restored_files"] == []
 
     def test_backup_is_byte_exact_despite_gitattributes(self, cap_mgr, work_dir):
         (work_dir / ".gitattributes").write_text("*.dat text\n")

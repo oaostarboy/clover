@@ -56,6 +56,8 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
+import threading
 import time
 from pathlib import Path
 from clover_constants import get_clover_home
@@ -370,18 +372,66 @@ def _display_path(rel: str) -> str:
     return rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
-def _existing_blobs(oids: Set[str], store: Path, working_dir: str) -> Set[str]:
-    """The subset of *oids* that are readable blobs in the store."""
-    if not oids:
-        return set()
-    ok, out, _ = _run_git(
-        ["cat-file", "--batch-check"], store, working_dir,
-        timeout=_GIT_TIMEOUT * 2, stdin_text="".join(f"{o}\n" for o in sorted(oids)),
-    )
-    if not ok:
-        return set()
-    rows = (line.split() for line in out.splitlines())
-    return {row[0] for row in rows if len(row) == 3 and row[1] == "blob"}
+def _intact_blobs(oids: Set[str], store: Path, working_dir: str) -> Set[str]:
+    """The subset of *oids* whose stored content can be read back exactly.
+
+    An object can exist and still be damaged, so every byte is read and hashed.
+    Git stops at the first unreadable object: that one is left out and reading
+    resumes after it. Anything not positively verified is left out.
+    """
+    intact: Set[str] = set()
+    todo = sorted(oids)
+    deadline = time.monotonic() + _GIT_TIMEOUT * 10
+    while todo:
+        read = 0
+        with tempfile.TemporaryFile() as names:
+            names.write("".join(f"{oid}\n" for oid in todo).encode("ascii"))
+            names.seek(0)
+            try:
+                proc = subprocess.Popen(
+                    ["git", "cat-file", "--batch"],
+                    stdin=names, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    env=_git_env(store, working_dir), cwd=str(store),
+                    creationflags=windows_hide_flags(),
+                )
+            except OSError as exc:
+                logger.warning("Could not verify checkpoint content: %s", exc)
+                return intact
+            timer = threading.Timer(max(0.0, deadline - time.monotonic()), proc.kill)
+            timer.start()
+            try:
+                out = proc.stdout
+                for oid in todo:
+                    header = out.readline().split()
+                    if len(header) == 2 and header[1] == b"missing":
+                        read += 1
+                        continue
+                    if len(header) != 3:
+                        break
+                    left = int(header[2])
+                    h = hashlib.sha256() if len(oid) == 64 else hashlib.sha1()
+                    h.update(b"%s %d\0" % (header[1], left))
+                    while left:
+                        chunk = out.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                        left -= len(chunk)
+                    if left or out.read(1) != b"\n":
+                        break
+                    read += 1
+                    if header[1] == b"blob" and h.hexdigest() == oid:
+                        intact.add(oid)
+            finally:
+                timer.cancel()
+                proc.kill()
+                proc.stdout.close()
+                proc.wait()
+        if time.monotonic() >= deadline:
+            logger.warning("Timed out verifying checkpoint content in %s", store)
+            break
+        todo = todo[read + 1:]
+    return intact
 
 
 class _BackupProof:
@@ -564,7 +614,6 @@ def _run_git(
     allowed_returncodes: Optional[Set[int]] = None,
     index_file: Optional[Path] = None,
     raw: bool = False,
-    stdin_text: Optional[str] = None,
 ) -> Tuple[bool, str, str]:
     """Run a git command against the shared store.  Returns (ok, stdout, stderr).
 
@@ -599,8 +648,7 @@ def _run_git(
             timeout=timeout,
             env=env,
             cwd=str(normalized_working_dir),
-            **({"stdin": subprocess.DEVNULL} if stdin_text is None
-               else {"input": stdin_text}),
+            stdin=subprocess.DEVNULL,
             # Checkpoints fire several bare git calls per turn from the
             # console-less desktop/gateway backend; suppress the per-call
             # conhost flash on Windows (no-op on POSIX).
@@ -1521,16 +1569,35 @@ class CheckpointManager:
                 }
             backup_entries = _parse_ls_tree_z(backup_ls_out)
 
-        # A blob the store lost is no backup, whatever the tree says.
-        stored = _existing_blobs(
-            {oid for _m, kind, oid in backup_entries.values() if kind == "blob"},
-            store, abs_dir,
-        )
-        proof = _BackupProof(
-            abs_dir_path,
-            {rel: e for rel, e in backup_entries.items() if e[2] in stored},
-            self._exceeds_size_cap,
-        )
+        # A blob the store lost or damaged is no backup, whatever the tree says.
+        # Entries equal to the target need no check: restoring them writes the
+        # same content back.
+        at_risk = {
+            rel: e[2] for rel, e in backup_entries.items()
+            if e[1] == "blob" and target_entries.get(rel) != e
+        }
+        intact = _intact_blobs(set(at_risk.values()), store, abs_dir)
+        proven_entries = {
+            rel: e for rel, e in backup_entries.items()
+            if rel not in at_risk or e[2] in intact
+        }
+
+        def _fresh_proof() -> _BackupProof:
+            return _BackupProof(abs_dir_path, proven_entries, self._exceeds_size_cap)
+
+        proof = _fresh_proof()
+
+        def _blocker(p: _BackupProof, rel: str) -> Tuple[str, Optional[str], List[str]]:
+            """What writing *rel* would clear away: ``(path, reason, files)``.
+
+            Git clears a file out of a folder's way, and a folder out of a
+            file's way, so check what is really standing there.
+            """
+            victim = p.obstacle(rel) or rel
+            reason, files = p.check(victim)
+            if reason and victim == rel and p.same_as(rel, target_entries[rel]):
+                reason = None
+            return victim, reason, files
 
         def _keep(rel: str, reason: str) -> None:
             kept = kept_oversize if reason == "oversize" else kept_unbacked
@@ -1573,13 +1640,8 @@ class CheckpointManager:
                 continue
             if proof.unchanged(rel, target_entries[rel]):
                 continue
-            # Git clears a file out of a folder's way, and a folder out of a
-            # file's way, so check what is really standing there.
-            victim = obstacle or rel
-            reason, files = proof.check(victim)
-            if reason and not (
-                victim == rel and proof.same_as(rel, target_entries[rel])
-            ):
+            victim, reason, files = _blocker(proof, rel)
+            if reason:
                 _keep(victim, reason)
                 continue
             users = [f for f in files if may_replace is not None and f not in may_replace]
@@ -1601,7 +1663,7 @@ class CheckpointManager:
 
         # Check all target blobs BEFORE changing any files on disk so a
         # damaged store aborts cleanly without partial deletions.
-        present = _existing_blobs(
+        present = _intact_blobs(
             {target_entries[rel][2] for rel in checkout_targets}, store, abs_dir,
         )
         for rel in checkout_targets:
@@ -1621,6 +1683,15 @@ class CheckpointManager:
 
         removed: List[str] = []
         for rel in delete_targets:
+            # The plan took time: look again right before removing.
+            now = _fresh_proof()
+            obstacle = now.obstacle(rel)
+            late_reason, _files = now.check(obstacle or rel)
+            if late_reason:
+                _keep(obstacle or rel, late_reason)
+                continue
+            if obstacle:
+                continue
             try:
                 target = abs_dir_path / rel
                 if target.is_file() or target.is_symlink():
@@ -1634,13 +1705,27 @@ class CheckpointManager:
 
         ok, err = True, ""
         BATCH = 200
-        for i in range(0, len(checkout_targets), BATCH):
+        planned, checkout_targets = checkout_targets, []
+        for i in range(0, len(planned), BATCH):
+            # Same second look, for every file this batch would replace.
+            now = _fresh_proof()
+            batch: List[str] = []
+            for rel in planned[i:i + BATCH]:
+                victim, late_reason, _files = _blocker(now, rel)
+                if late_reason:
+                    _keep(victim, late_reason)
+                else:
+                    batch.append(rel)
+            if not batch:
+                continue
+            checkout_targets.extend(batch)
             ok, _, err = _run_git(
-                ["checkout", commit_hash, "--", *checkout_targets[i:i + BATCH]],
+                ["checkout", commit_hash, "--", *batch],
                 store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                 index_file=index_file,
             )
             if not ok:
+                checkout_targets.extend(planned[i + BATCH:])
                 break
 
         if not ok:
