@@ -864,3 +864,37 @@ async def test_a_stopped_turn_that_also_failed_says_nothing_more(app):
     await app.send("/goal ship it")
     assert await notices(app) == []
     assert app.goal.state.status == "paused"
+
+
+# -- Stop between the goal card and the first turn (G3) ----------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/goal ship it", "/goal resume"])
+async def test_stop_right_after_the_goal_card_holds(chat, judge, command):
+    if command == "/goal resume":
+        chat.slash("/goal ship it")
+        chat.slash("/goal pause")
+    send = chat.conn.session_update
+    stopped = []
+
+    async def stop_on_card(session_id=None, update=None, **kw):
+        await send(session_id, update, **kw)
+        meta = getattr(update, "field_meta", None) or {}
+        if "commandCard" in meta.get("clover", {}) and not stopped:
+            stopped.append(1)
+            await chat.server.cancel(chat.id)
+
+    chat.conn.session_update = stop_on_card
+    await chat.send(command)
+    assert stopped == [1]
+    assert chat.agent.runs == []
+    assert chat.goal.state.status == "paused"
+
+    # The next message is an ordinary one, and /goal resume starts the work.
+    await chat.send("hello")
+    assert chat.agent.runs == ["hello"]
+    judge.answers[1] = "done"
+    await chat.send("/goal resume")
+    assert len(chat.agent.runs) == 2
+    assert chat.goal.state.status == "done"

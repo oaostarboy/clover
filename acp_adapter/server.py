@@ -2282,9 +2282,9 @@ class CloverACPAgent(acp.Agent):
                     if outcome.session_info_changed:
                         await self._send_session_info_update(session_id)
                     await self._send_usage_update(state)
-                if outcome.follow_up_prompt and not self._is_stale_goal_turn(
-                    session_id, outcome.follow_up_prompt
-                ):
+                # Stop may have come in while the goal card was being sent.
+                goal_stopped = _cmd == "goal" and session_id not in self._goal_sessions
+                if outcome.follow_up_prompt and not goal_stopped:
                     state.typed_commands[outcome.follow_up_prompt.strip()] = user_text
                     return await self.prompt(
                         prompt=[TextContentBlock(type="text", text=outcome.follow_up_prompt)],
