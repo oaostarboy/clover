@@ -8,6 +8,7 @@ history.
 """
 from __future__ import annotations
 
+from tools.no_tools import no_tools_mode
 from clover_constants import get_clover_home
 
 import copy
@@ -648,7 +649,10 @@ class SessionManager:
         ]
 
         room_mode = acp_room_mode()
-        if room_mode:
+        no_tools = no_tools_mode()
+        if no_tools:
+            enabled_toolsets = []
+        elif room_mode:
             # Locked room mode: nothing but the room's own MCP tools, which
             # _apply_session_mcp_toolsets adds once the session's servers land.
             enabled_toolsets = [ROOM_TOOLSET]
@@ -666,7 +670,7 @@ class SessionManager:
             "session_db": self._get_db(),
             "model": model or default_model,
         }
-        if room_mode:
+        if room_mode or no_tools:
             kwargs.update(
                 {
                     "skip_context_files": True,
@@ -708,14 +712,26 @@ class SessionManager:
         try:
             from clover_cli.mcp_startup import ensure_mcp_discovery_before_agent_build
 
-            ensure_mcp_discovery_before_agent_build(
-                logger=logger,
-                thread_name="acp-mcp-discovery",
-            )
+            if not no_tools:
+                ensure_mcp_discovery_before_agent_build(
+                    logger=logger,
+                    thread_name="acp-mcp-discovery",
+                )
         except Exception:
             logger.debug("ACP: bounded MCP discovery wait failed", exc_info=True)
 
         agent = AIAgent(**kwargs)
+        if no_tools:
+            # An external agent runtime (Codex app-server, an ACP subprocess)
+            # brings its own tools, which nothing here can take away.
+            if (
+                getattr(agent, "api_mode", None) == "codex_app_server"
+                or getattr(agent, "provider", None) == "copilot-acp"
+                or str(getattr(agent, "base_url", "") or "").startswith("acp")
+            ):
+                raise RuntimeError("this model runs through an agent with its own tools")
+            agent._fallback_chain = []
+            agent._fallback_model = None
         # Codex app-server sessions are spawned lazily on the first turn. Stamp
         # the ACP workspace onto the agent so the Codex runtime starts from the
         # editor/session cwd instead of the Clover daemon's process cwd.

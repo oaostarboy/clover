@@ -290,7 +290,9 @@ def main(argv: list[str] | None = None) -> None:
     # that path is unaffected.)  Moved from model_tools.py module scope
     # to avoid freezing the gateway's loop on lazy import (#16856).
     # Metadata-only hosts can opt out of unrelated global MCP startup.
-    if os.environ.get("CLOVER_ACP_SKIP_CONFIGURED_MCP", "").strip() != "1":
+    from tools.no_tools import no_tools_mode
+
+    if not no_tools_mode() and os.environ.get("CLOVER_ACP_SKIP_CONFIGURED_MCP", "").strip() != "1":
         try:
             from clover_cli.mcp_startup import start_background_mcp_discovery
 
