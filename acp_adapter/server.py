@@ -888,6 +888,24 @@ class CloverACPAgent(acp.Agent):
             },
         )
 
+    async def _tell_goal_failed(self, session_id: str, what: str) -> None:
+        """A failure ends the goal loop for now: say so. Not after a Stop."""
+        if self._conn is None or session_id not in self._goal_sessions:
+            return
+        try:
+            from clover_cli.goals import GoalManager
+
+            goal_mgr = GoalManager(session_id)
+            if goal_mgr.is_active():
+                await self._send_goal_notice(
+                    goal_mgr,
+                    "Goal on hold",
+                    f"⚠ Goal on hold: {what} failed.\n"
+                    "Write a message or send /goal resume to go on.",
+                )
+        except Exception:
+            logger.warning("Could not report the failed goal of %s", session_id, exc_info=True)
+
     def turn_started(self) -> None:
         self._active_turns += 1
 
@@ -2493,7 +2511,7 @@ class CloverACPAgent(acp.Agent):
                 return result
             except Exception as e:
                 logger.exception("Agent error in session %s", session_id)
-                return {"final_response": f"Error: {e}", "messages": state.history}
+                return {"final_response": f"Error: {e}", "messages": state.history, "failed": True}
             finally:
                 # Restore the interactive contextvar for this context.
                 if interactive_token is not None:
@@ -2543,6 +2561,7 @@ class CloverACPAgent(acp.Agent):
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
+            await self._tell_goal_failed(session_id, "the last turn")
             return PromptResponse(stop_reason="end_turn")
 
         if completion is not None:
@@ -2616,7 +2635,10 @@ class CloverACPAgent(acp.Agent):
             state.current_prompt_text = ""
 
         # An interrupted or failed turn is no work to check; the goal stays active.
-        if session_id in self._goal_sessions and not interrupted and not result.get("failed"):
+        if result.get("failed") and not interrupted:
+            await self._tell_goal_failed(session_id, "the last turn")
+        elif session_id in self._goal_sessions and not interrupted:
+            decision = None
             try:
                 from clover_cli.goals import GoalManager
 
@@ -2663,7 +2685,9 @@ class CloverACPAgent(acp.Agent):
                 if not GoalManager(session_id).is_active():
                     self._goal_sessions.discard(session_id)
             except Exception:
-                logger.debug("ACP goal continuation check failed for %s", session_id, exc_info=True)
+                logger.warning("ACP goal continuation check failed for %s", session_id, exc_info=True)
+                if decision is None:
+                    await self._tell_goal_failed(session_id, "the goal check")
 
         while True:
             with state.runtime_lock:

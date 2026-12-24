@@ -801,3 +801,66 @@ async def test_both_ways_to_go_on_after_a_hold_work(app, judge):
     await app.send("go on")
     assert app.goal.state.status == "done"
     assert (await notices(app))[-1] == "✓ Goal achieved: judge 2"
+
+
+# -- A goal turn that failed -------------------------------------------------
+
+
+def crash():
+    raise RuntimeError("boom")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["reported", "raised", "executor", "check"])
+async def test_a_failed_goal_turn_is_said(app, judge, monkeypatch, how):
+    if how == "reported":
+        app.agent.extra = {"failed": True}
+    elif how == "raised":
+        app.agent.during[1] = crash
+    elif how == "executor":
+        broken = SimpleNamespace(submit=lambda *_a, **_kw: crash())
+        monkeypatch.setattr("acp_adapter.server._executor", broken)
+    else:
+        monkeypatch.setattr(GoalManager, "evaluate_after_turn", lambda *_a, **_kw: crash())
+    await app.send("/goal ship it")
+    (text,) = await notices(app)
+    assert "Goal on hold" in text
+    assert "failed" in text
+    assert "Write a message or send /goal resume" in text
+    assert app.host.cards()[0]["commandCard"]["title"] == "Goal on hold"
+    assert len(app.agent.runs) == (0 if how == "executor" else 1)
+    assert judge.calls == []
+    assert app.goal.is_active()
+
+
+@pytest.mark.asyncio
+async def test_goal_goes_on_with_the_next_message_after_a_failed_turn(app, judge):
+    app.agent.during[1] = crash
+    judge.answers[2] = "done"
+    await app.send("/goal ship it")
+    await app.send("try again")
+    assert len(app.agent.runs) == 3
+    assert app.goal.state.status == "done"
+    assert len(await notices(app)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_without_an_active_goal_says_nothing_about_goals(app):
+    app.agent.extra = {"failed": True}
+    await app.send("hello")
+    app.slash("/goal ship it")
+    app.slash("/goal pause")
+    await app.send("hello")
+    assert await notices(app) == []
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_turn_that_also_failed_says_nothing_more(app):
+    loop = asyncio.get_running_loop()
+    app.agent.extra = {"failed": True}
+    app.agent.during[1] = lambda: asyncio.run_coroutine_threadsafe(
+        app.server.cancel(app.id), loop,
+    ).result(10)
+    await app.send("/goal ship it")
+    assert await notices(app) == []
+    assert app.goal.state.status == "paused"
