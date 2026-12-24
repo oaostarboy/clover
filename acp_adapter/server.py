@@ -848,6 +848,24 @@ class CloverACPAgent(acp.Agent):
 
         return text.startswith(GOAL_CONTINUATION_PREFIX) and session_id not in self._goal_sessions
 
+    @staticmethod
+    def _forget_interrupt(state: SessionState) -> None:
+        """Between turns: take back a Stop, or it would stop the NEXT message.
+
+        A new turn keeps a pending interrupt on purpose. Hold ``runtime_lock``,
+        so that no turn can start in between and lose a Stop meant for it.
+        """
+        agent = state.agent
+        # The worker thread of the last turn may serve another chat by now.
+        agent._execution_thread_id = None
+        # Codex keeps a stop signal of its own, with the same effect.
+        codex_stop = getattr(getattr(agent, "_codex_session", None), "_interrupt_event", None)
+        if codex_stop is not None:
+            codex_stop.clear()
+        # Only if one is pending: this also drops a waiting /steer.
+        if getattr(agent, "_interrupt_requested", False):
+            agent.clear_interrupt()
+
     def _pause_goal_on_stop(self, state: SessionState) -> bool:
         """Stop means stop: pause an active goal. True if one was paused."""
         try:
@@ -2046,9 +2064,12 @@ class CloverACPAgent(acp.Agent):
                 # prompt can acquire this lock and mistake the turn for
                 # redirectable work.
                 state.cancel_event.set()
+                state.stops += 1
                 try:
                     if getattr(state, "agent", None):
                         request_hard_interrupt(state.agent)
+                        if not state.is_running:
+                            self._forget_interrupt(state)
                 except Exception:
                     logger.debug(
                         "Failed to interrupt ACP session %s",
@@ -2251,6 +2272,7 @@ class CloverACPAgent(acp.Agent):
                 await self._run_update_command(user_text, state, _send)
                 return PromptResponse(stop_reason="end_turn")
             if _cmd == "retry":
+                stops = state.stops
                 retry_text, retry_error = self._take_last_user_turn_with_error(state)
                 if retry_error:
                     if self._conn:
@@ -2270,10 +2292,15 @@ class CloverACPAgent(acp.Agent):
                     await self._conn.session_update(
                         session_id, acp.update_user_message_text(retry_text)
                     )
+                if state.stops != stops:
+                    # As after a Stop in the turn: the next message brings it back.
+                    state.interrupted_prompt_text = retry_text
+                    return PromptResponse(stop_reason="end_turn")
                 return await self.prompt(
                     prompt=[TextContentBlock(type="text", text=retry_text)],
                     session_id=session_id,
                 )
+            stops = state.stops
             outcome = self._execute_slash_command(user_text, state)
             if outcome is not None:
                 if self._conn:
@@ -2282,9 +2309,12 @@ class CloverACPAgent(acp.Agent):
                     if outcome.session_info_changed:
                         await self._send_session_info_update(session_id)
                     await self._send_usage_update(state)
-                # Stop may have come in while the goal card was being sent.
-                goal_stopped = _cmd == "goal" and session_id not in self._goal_sessions
-                if outcome.follow_up_prompt and not goal_stopped:
+                # Stop (or a goal pause) may have come in while the card was
+                # being sent. No turn ran then, so only this check holds it.
+                stopped = state.stops != stops or (
+                    _cmd == "goal" and session_id not in self._goal_sessions
+                )
+                if outcome.follow_up_prompt and not stopped:
                     state.typed_commands[outcome.follow_up_prompt.strip()] = user_text
                     return await self.prompt(
                         prompt=[TextContentBlock(type="text", text=outcome.follow_up_prompt)],
@@ -2335,6 +2365,9 @@ class CloverACPAgent(acp.Agent):
                     queued_depth = len(state.queued_prompts)
             else:
                 state.is_running = True
+                # Under the lock: a Stop from here on belongs to this turn.
+                if state.cancel_event:
+                    state.cancel_event.clear()
                 turn_number = self._turns_started.get(session_id, 0) + 1
                 self._turns_started[session_id] = turn_number
                 state.current_prompt_text = user_text or "[Image attachment]"
@@ -2358,9 +2391,6 @@ class CloverACPAgent(acp.Agent):
 
         conn = self._conn
         loop = asyncio.get_running_loop()
-
-        if state.cancel_event:
-            state.cancel_event.clear()
 
         tool_call_ids: dict[str, Deque[str]] = defaultdict(deque)
         tool_call_meta: dict[str, dict[str, Any]] = {}
@@ -2561,6 +2591,7 @@ class CloverACPAgent(acp.Agent):
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
+                self._forget_interrupt(state)
             await self._tell_goal_failed(session_id, "the last turn")
             return PromptResponse(stop_reason="end_turn")
 
@@ -2633,6 +2664,8 @@ class CloverACPAgent(acp.Agent):
         with state.runtime_lock:
             state.is_running = False
             state.current_prompt_text = ""
+            # A Stop after the agent's own cleanup stopped this turn, not the next.
+            self._forget_interrupt(state)
 
         # An interrupted or failed turn is no work to check; the goal stays active.
         if result.get("failed") and not interrupted:
@@ -2696,12 +2729,17 @@ class CloverACPAgent(acp.Agent):
                 if state.is_running or not state.queued_prompts:
                     break
                 next_prompt = state.queued_prompts.pop(0)
+                stops = state.stops
             if conn and not self._is_stale_goal_turn(session_id, next_prompt):
                 await conn.session_update(
                     session_id,
                     acp.update_user_message_text(next_prompt),
                 )
             if self._is_stale_goal_turn(session_id, next_prompt):
+                continue
+            if state.stops != stops:
+                if not self._is_goal_text(state, next_prompt):
+                    state.interrupted_prompt_text = next_prompt
                 continue
             await self.prompt(
                 prompt=[TextContentBlock(type="text", text=next_prompt)],
@@ -3245,6 +3283,7 @@ class CloverACPAgent(acp.Agent):
     def _cmd_stop(self, args: str, state: SessionState) -> str:
         with state.runtime_lock:
             running = state.is_running
+            state.stops += 1
             state.queued_prompts.clear()
             if running and state.cancel_event:
                 if state.current_prompt_text:

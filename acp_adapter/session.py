@@ -176,6 +176,9 @@ class SessionState:
     model: str = ""
     history: List[Dict[str, Any]] = field(default_factory=list)
     cancel_event: Any = None  # threading.Event
+    # Stops so far. Unlike cancel_event it is never reset, so a command can see
+    # a Stop that came in before its follow-up turn, also next to a running one.
+    stops: int = 0
     is_running: bool = False
     queued_prompts: List[str] = field(default_factory=list)
     runtime_lock: Any = field(default_factory=Lock)

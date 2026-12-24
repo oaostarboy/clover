@@ -1,0 +1,372 @@
+"""Stop while no turn runs: the next message must still be answered.
+
+The agent, goal manager and session store are REAL. Only the model is fake: a
+local HTTP server that speaks the chat completions protocol.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+from acp.schema import TextContentBlock
+
+from acp_adapter.server import CloverACPAgent
+from acp_adapter.session import SessionManager
+from agent.transports.codex_app_server_session import CodexAppServerSession
+from clover_cli import goals
+from clover_cli.goals import GoalManager
+from clover_state import SessionDB
+from run_agent import AIAgent
+from tools import interrupt as tool_interrupt
+
+
+class Model:
+    """``asked`` has the user message of every turn that reached the model."""
+
+    def __init__(self):
+        self.asked = []
+        self.during = lambda: None
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_GET(self):
+                self.send_error(404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if "messages" not in body:
+                    return self.send_error(404)
+                model.asked.append(body["messages"][-1]["content"])
+                model.during()
+                text = f"answer {len(model.asked)}"
+                base = {"id": "x", "created": 1, "model": "fake"}
+                usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                if body.get("stream"):
+                    chunk = {**base, "object": "chat.completion.chunk", "usage": usage, "choices": [
+                        {"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": "stop"},
+                    ]}
+                    kind, out = "text/event-stream", f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+                else:
+                    reply = {**base, "object": "chat.completion", "usage": usage, "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"},
+                    ]}
+                    kind, out = "application/json", json.dumps(reply)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(out.encode())))
+                    self.end_headers()
+                    self.wfile.write(out.encode())
+                except OSError:
+                    pass  # the engine hung up: a stopped turn
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.http.server_port}/v1"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+class Sessions(SessionManager):
+    def __init__(self, db, url):
+        super().__init__(db=db)
+        self.url = url
+
+    def _make_agent(self, *, session_id, cwd, **_kw):
+        agent = AIAgent(
+            api_key="test-key",
+            base_url=self.url,
+            provider="custom",
+            model="fake",
+            platform="acp",
+            enabled_toolsets=[],
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=True,
+            session_id=session_id,
+            session_db=self._get_db(),
+        )
+        agent.compression_enabled = False
+        return agent
+
+
+class Conn:
+    """The app. ``on_update`` runs while an update is being sent."""
+
+    def __init__(self):
+        self.shown = []
+        self.on_update = None
+
+    async def session_update(self, session_id=None, update=None, **_kw):
+        text = getattr(getattr(update, "content", None), "text", "") or ""
+        self.shown.append(text)
+        if self.on_update:
+            await self.on_update(update, text)
+
+    async def request_permission(self, *_a, **_kw):
+        return SimpleNamespace(outcome="allow")
+
+
+class Chat:
+    def __init__(self, db, model):
+        self.model = model
+        self.manager = Sessions(db, model.url)
+        self.server = CloverACPAgent(session_manager=self.manager)
+        self.conn = Conn()
+        self.server.on_connect(self.conn)
+        self.state = self.manager.create_session(cwd="/tmp")
+        self.id = self.state.session_id
+
+    async def send(self, text):
+        return await asyncio.wait_for(
+            self.server.prompt(prompt=[TextContentBlock(type="text", text=text)], session_id=self.id),
+            timeout=60,
+        )
+
+    def stop_from_thread(self, loop):
+        asyncio.run_coroutine_threadsafe(self.server.cancel(self.id), loop).result(10)
+
+    def stop_once(self, when):
+        """Press Stop while the first update that matches is being sent."""
+        self.stops = 0
+
+        async def on_update(update, text):
+            if not self.stops and when(update, text):
+                self.stops += 1
+                await self.server.cancel(self.id)
+
+        self.conn.on_update = on_update
+
+    async def hello_is_answered(self, *, with_stopped=None):
+        """``with_stopped``: a stopped message comes along, as after any Stop."""
+        before = len(self.model.asked)
+        response = await self.send("hello")
+        (asked,) = self.model.asked[before:]
+        if with_stopped is None:
+            assert asked == "hello"
+        else:
+            assert asked.startswith(with_stopped)
+            assert asked.endswith("hello")
+        assert f"answer {before + 1}" in self.conn.shown
+        assert response.stop_reason == "end_turn"
+
+
+def is_card(update, _text):
+    return "commandCard" in (getattr(update, "field_meta", None) or {}).get("clover", {})
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLOVER_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("auxiliary:\n  title_generation:\n    enabled: false\n")
+    goals._DB_CACHE.clear()
+    store = SessionDB(tmp_path / "state.db")
+    goals._DB_CACHE[str(tmp_path)] = store
+    monkeypatch.setattr(goals, "judge_goal", lambda *_a, **_kw: ("continue", "more", False, None, False))
+    model = Model()
+    yield Chat(store, model)
+    model.http.shutdown()
+    model.http.server_close()
+    goals._DB_CACHE.clear()
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_the_real_agent_answers(chat):
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "/goal ship it", "/plan a shed", "/moa which one?", "/council which one?",
+    "/learn this", "/init", "/queue do this",
+])
+async def test_stop_after_the_card_starts_nothing_and_loses_nothing(chat, command):
+    chat.stop_once(lambda update, text: bool(text))
+    await chat.send(command)
+    assert chat.stops == 1
+    assert chat.model.asked == []
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_stop_after_the_blueprint_card(chat, monkeypatch):
+    result = SimpleNamespace(text="Setting it up.", agent_seed="set up the blueprint")
+    monkeypatch.setattr("clover_cli.blueprint_cmd.handle_blueprint_command", lambda *_a, **_kw: result)
+    chat.stop_once(is_card)
+    await chat.send("/blueprint morning-brief")
+    assert chat.stops == 1
+    assert chat.model.asked == []
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_typed_stop_after_the_card_starts_nothing(chat):
+    async def on_update(update, _text):
+        if is_card(update, _text):
+            chat.conn.on_update = None
+            await chat.send("/stop")
+
+    chat.conn.on_update = on_update
+    await chat.send("/plan a shed")
+    assert chat.model.asked == []
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_an_old_stop_does_not_block_a_new_command(chat):
+    await chat.server.cancel(chat.id)
+    await chat.send("/plan a shed")
+    assert len(chat.model.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_during_the_goal_check(chat, monkeypatch):
+    loop = asyncio.get_running_loop()
+
+    def stop_in_check(*_a, **_kw):
+        chat.stop_from_thread(loop)
+        return "continue", "more", False, None, False
+
+    monkeypatch.setattr(goals, "judge_goal", stop_in_check)
+    await chat.send("/goal ship it")
+    assert chat.model.asked == ["ship it"]
+    assert GoalManager(chat.id).state.status == "paused"
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_stop_while_a_queued_message_is_announced(chat):
+    loop = asyncio.get_running_loop()
+
+    def queue_one():
+        chat.model.during = lambda: None
+        asyncio.run_coroutine_threadsafe(chat.send("/queue second"), loop).result(10)
+
+    chat.model.during = queue_one
+    chat.stop_once(lambda _update, text: text == "second")
+    await chat.send("first")
+    assert chat.stops == 1
+    assert chat.model.asked == ["first"]
+    await chat.hello_is_answered(with_stopped="second")
+
+
+@pytest.mark.asyncio
+async def test_stop_while_the_retry_is_announced(chat):
+    await chat.send("first")
+    chat.stop_once(lambda _update, text: text == "first")
+    await chat.send("/retry")
+    assert chat.stops == 1
+    assert chat.model.asked == ["first"]
+    await chat.hello_is_answered(with_stopped="first")
+
+
+@pytest.mark.asyncio
+async def test_stop_in_a_running_turn_stops_it(chat):
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+
+    def stop_then_hang():
+        chat.stop_from_thread(loop)
+        release.wait(30)
+
+    chat.model.during = stop_then_hang
+    started = time.monotonic()
+    response = await chat.send("work")
+    took = time.monotonic() - started
+    release.set()
+    assert response.stop_reason == "cancelled"
+    assert took < 15
+    assert "answer 1" not in chat.conn.shown
+
+    chat.model.during = lambda: None
+    await chat.send("go on")
+    assert chat.model.asked[-1].endswith("go on")
+    assert "answer 2" in chat.conn.shown
+
+
+@pytest.mark.asyncio
+async def test_stop_just_as_a_turn_starts_is_not_lost(chat):
+    """The turn is marked as running, but the agent has not begun yet."""
+    loop = asyncio.get_running_loop()
+    agent = chat.state.agent
+    real = agent.run_conversation
+
+    def stop_first(**kwargs):
+        del agent.run_conversation
+        chat.stop_from_thread(loop)
+        return real(**kwargs)
+
+    agent.run_conversation = stop_first
+    response = await chat.send("work")
+    assert response.stop_reason == "cancelled"
+    assert chat.model.asked == []
+
+
+@pytest.mark.asyncio
+async def test_stop_after_the_agent_ended_but_before_the_turn_is_idle(chat):
+    chat.stop_once(lambda _update, text: text == "answer 1")
+    real = chat.state.agent.run_conversation
+
+    def not_streamed(**kwargs):
+        chat.state.agent.stream_delta_callback = None
+        return real(**kwargs)
+
+    chat.state.agent.run_conversation = not_streamed
+    await chat.send("first")
+    assert chat.stops == 1
+    await chat.send("hello")
+    assert len(chat.model.asked) == 2
+    assert "answer 2" in chat.conn.shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_stopped", [False, True])
+async def test_idle_stop_leaves_the_other_chats_on_that_thread_alone(chat, other_stopped):
+    """Worker threads are shared: the last turn's thread may now serve another chat."""
+    thread = []
+    real = chat.state.agent.run_conversation
+
+    def note_thread(**kwargs):
+        thread.append(threading.get_ident())
+        return real(**kwargs)
+
+    chat.state.agent.run_conversation = note_thread
+    await chat.send("first")
+    tool_interrupt.set_interrupt(other_stopped, thread[0])
+    try:
+        await chat.server.cancel(chat.id)
+        assert (thread[0] in tool_interrupt._interrupted_threads) is other_stopped
+    finally:
+        tool_interrupt.set_interrupt(False, thread[0])
+
+
+@pytest.mark.asyncio
+async def test_idle_stop_leaves_no_stop_signal_in_codex(chat):
+    codex = CodexAppServerSession(cwd="/tmp")
+    chat.state.agent.api_mode = "codex_app_server"
+    chat.state.agent._codex_session = codex
+    await chat.server.cancel(chat.id)
+    assert not codex._interrupt_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_steer_at_the_very_end_of_a_turn_is_kept(chat):
+    real = chat.state.agent.run_conversation
+
+    def late_steer(**kwargs):
+        result = real(**kwargs)
+        chat.server._execute_slash_command("/steer use blue", chat.state)
+        return result
+
+    chat.state.agent.run_conversation = late_steer
+    await chat.send("first")
+    assert chat.state.agent._pending_steer == "use blue"
