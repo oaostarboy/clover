@@ -803,6 +803,50 @@ class CloverACPAgent(acp.Agent):
         # Sessions with an active /goal loop (avoids DB lookups on normal turns).
         self._goal_sessions: set[str] = set()
 
+    def _restore_goal_session(self, session_id: str) -> None:
+        """Pick up a saved active goal, e.g. after an engine restart."""
+        try:
+            from clover_cli.goals import GoalManager
+
+            if GoalManager(session_id).is_active():
+                self._goal_sessions.add(session_id)
+        except Exception:
+            logger.debug("Could not restore the goal of %s", session_id, exc_info=True)
+
+    def _drop_goal_continuations(self, state: SessionState) -> None:
+        """Forget goal turns the engine queued itself; the user's prompts stay."""
+        from clover_cli.goals import GOAL_CONTINUATION_PREFIX
+
+        with state.runtime_lock:
+            state.queued_prompts[:] = [
+                text for text in state.queued_prompts
+                if not text.startswith(GOAL_CONTINUATION_PREFIX)
+            ]
+            # A stopped goal turn must not come back with the next message.
+            if state.interrupted_prompt_text.startswith(GOAL_CONTINUATION_PREFIX):
+                state.interrupted_prompt_text = ""
+
+    def _is_stale_goal_turn(self, session_id: str, text: str) -> bool:
+        """A goal turn that was picked up just before the goal was paused or done."""
+        from clover_cli.goals import GOAL_CONTINUATION_PREFIX
+
+        return text.startswith(GOAL_CONTINUATION_PREFIX) and session_id not in self._goal_sessions
+
+    def _pause_goal_on_stop(self, state: SessionState) -> bool:
+        """Stop means stop: pause an active goal. True if one was paused."""
+        try:
+            from clover_cli.goals import GoalManager
+
+            self._goal_sessions.discard(state.session_id)
+            self._drop_goal_continuations(state)
+            goal_mgr = GoalManager(state.session_id)
+            if goal_mgr.is_active():
+                goal_mgr.pause(reason="stopped by the user")
+                return True
+        except Exception:
+            logger.debug("Could not pause the goal of %s", state.session_id, exc_info=True)
+        return False
+
     def turn_started(self) -> None:
         self._active_turns += 1
 
@@ -1861,6 +1905,7 @@ class CloverACPAgent(acp.Agent):
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("Loaded session %s", session_id)
+        self._restore_goal_session(session_id)
         # Per ACP spec, `session/load` must stream the prior conversation back
         # to the client via `session/update` notifications BEFORE responding,
         # so the client receives the full transcript within the load request's
@@ -1909,6 +1954,7 @@ class CloverACPAgent(acp.Agent):
         await self._register_session_mcp_servers(state, mcp_servers)
         self._schedule_mcp_late_refresh(state)
         logger.info("Resumed session %s", state.session_id)
+        self._restore_goal_session(state.session_id)
         # See `load_session` above for the spec rationale — replay must
         # complete before the response so clients receive the full transcript
         # within the request's lifetime.
@@ -1950,6 +1996,7 @@ class CloverACPAgent(acp.Agent):
                         session_id,
                         exc_info=True,
                     )
+            self._pause_goal_on_stop(state)
             logger.info("Cancelled session %s", session_id)
 
     async def fork_session(
@@ -2039,7 +2086,10 @@ class CloverACPAgent(acp.Agent):
         **kwargs: Any,
     ) -> PromptResponse:
         """Run Clover on the user's prompt and stream events back to the editor."""
+        in_memory = session_id in getattr(self.session_manager, "_sessions", {})
         state = self.session_manager.get_session(session_id)
+        if state is not None and not in_memory:
+            self._restore_goal_session(session_id)
         if state is None:
             logger.error("prompt: session %s not found", session_id)
             return PromptResponse(stop_reason="refusal")
@@ -2173,7 +2223,9 @@ class CloverACPAgent(acp.Agent):
                     if outcome.session_info_changed:
                         await self._send_session_info_update(session_id)
                     await self._send_usage_update(state)
-                if outcome.follow_up_prompt:
+                if outcome.follow_up_prompt and not self._is_stale_goal_turn(
+                    session_id, outcome.follow_up_prompt
+                ):
                     state.typed_commands[outcome.follow_up_prompt.strip()] = user_text
                     return await self.prompt(
                         prompt=[TextContentBlock(type="text", text=outcome.follow_up_prompt)],
@@ -2520,7 +2572,8 @@ class CloverACPAgent(acp.Agent):
             state.is_running = False
             state.current_prompt_text = ""
 
-        if session_id in self._goal_sessions and not cancelled:
+        # An interrupted or failed turn is no work to check; the goal stays active.
+        if session_id in self._goal_sessions and not interrupted and not result.get("failed"):
             try:
                 from clover_cli.goals import GoalManager
 
@@ -2530,28 +2583,38 @@ class CloverACPAgent(acp.Agent):
                         goal_mgr.evaluate_after_turn,
                         final_response or "",
                     )
-                    if isinstance(decision, dict) and decision.get("continue"):
-                        cont_prompt = goal_mgr.next_continuation_prompt()
-                        if cont_prompt:
-                            with state.runtime_lock:
-                                state.queued_prompts.append(cont_prompt)
-                    else:
-                        self._goal_sessions.discard(session_id)
-                else:
+                    cont_prompt = decision.get("continuation_prompt")
+                    # /goal pause or Stop may have come in since the decision.
+                    if (
+                        decision.get("should_continue")
+                        and cont_prompt
+                        and session_id in self._goal_sessions
+                    ):
+                        # A message sent during the check is checked too: keep
+                        # one continuation, after the user's own prompts.
+                        self._drop_goal_continuations(state)
+                        with state.runtime_lock:
+                            state.queued_prompts.append(cont_prompt)
+                # Parked or superseded goals stay; paused and done ones go.
+                if not GoalManager(session_id).is_active():
                     self._goal_sessions.discard(session_id)
             except Exception:
                 logger.debug("ACP goal continuation check failed for %s", session_id, exc_info=True)
 
         while True:
             with state.runtime_lock:
-                if not state.queued_prompts:
+                # A turn that started during the goal check drains the queue
+                # itself; feeding it now would redirect that turn.
+                if state.is_running or not state.queued_prompts:
                     break
                 next_prompt = state.queued_prompts.pop(0)
-            if conn:
+            if conn and not self._is_stale_goal_turn(session_id, next_prompt):
                 await conn.session_update(
                     session_id,
                     acp.update_user_message_text(next_prompt),
                 )
+            if self._is_stale_goal_turn(session_id, next_prompt):
+                continue
             await self.prompt(
                 prompt=[TextContentBlock(type="text", text=next_prompt)],
                 session_id=session_id,
@@ -3098,7 +3161,10 @@ class CloverACPAgent(acp.Agent):
                     request_hard_interrupt(state.agent)
                 except Exception:
                     logger.debug("ACP /stop interrupt failed", exc_info=True)
-        return "⏹ Stopped the running turn." if running else "Nothing is running."
+        text = "⏹ Stopped the running turn." if running else "Nothing is running."
+        if self._pause_goal_on_stop(state):
+            text += "\nGoal paused. Use /goal resume to go on."
+        return text
 
     def _rewind_history(self, state: SessionState, n: int) -> Optional[dict]:
         """Drop the last ``n`` user turns from history and the DB (active rows)."""

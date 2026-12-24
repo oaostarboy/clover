@@ -1,0 +1,407 @@
+"""/goal and /queue in app chats, with the REAL goal manager and session store.
+
+Only two things are fake: the agent's turn and the judge's model answer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from types import SimpleNamespace
+
+import pytest
+from acp.schema import TextContentBlock
+
+from acp_adapter.server import CloverACPAgent
+from acp_adapter.session import SessionManager
+from clover_cli import goals
+from clover_cli.goals import GOAL_CONTINUATION_PREFIX, GoalManager
+from clover_state import SessionDB
+
+
+class Agent:
+    """Runs a turn without a model; ``during`` hooks into a turn by number."""
+
+    model = "fake"
+    provider = "fake"
+    enabled_toolsets = ["clover-acp"]
+    disabled_toolsets: list = []
+    _cached_system_prompt = "sys"
+
+    def __init__(self):
+        self.runs = []
+        self.during = {}
+        self.extra = {}
+
+    def interrupt(self, *_a, **_kw):
+        pass
+
+    def run_conversation(self, *, user_message, conversation_history, **_kw):
+        self.runs.append(user_message)
+        self.during.get(len(self.runs), lambda: None)()
+        final = f"answer {len(self.runs)}"
+        return {
+            "final_response": final,
+            "messages": [
+                *(conversation_history or []),
+                {"role": "user", "content": user_message},
+                {"role": "assistant", "content": final},
+            ],
+            **self.extra,
+        }
+
+
+class Conn:
+    def __init__(self):
+        self.updates = []
+
+    async def session_update(self, session_id=None, update=None, **_kw):
+        self.updates.append(update)
+
+    async def request_permission(self, *_a, **_kw):
+        return SimpleNamespace(outcome="allow")
+
+    def text(self):
+        parts = [getattr(getattr(u, "content", None), "text", "") for u in self.updates]
+        return "\n".join(p for p in parts if p)
+
+
+class Judge:
+    """Stands in for the judge's model call. ``during[n]`` runs inside check n."""
+
+    def __init__(self):
+        self.calls = []
+        self.during = {}
+        self.answers = {}
+
+    def __call__(self, goal, response, *, subgoals=None, **_kw):
+        self.calls.append(SimpleNamespace(goal=goal, response=response, subgoals=subgoals))
+        n = len(self.calls)
+        self.during.get(n, lambda: None)()
+        verdict = self.answers.get(n, "continue")
+        return verdict, f"judge {n}", False, None, False
+
+
+class Chat:
+    def __init__(self, db, session_id=None):
+        self.agent = Agent()
+        self.manager = SessionManager(agent_factory=lambda **_kw: self.agent, db=db)
+        self.server = CloverACPAgent(session_manager=self.manager)
+        self.conn = Conn()
+        self.server.on_connect(self.conn)
+        self.id = session_id or self.manager.create_session(cwd="/tmp").session_id
+
+    @property
+    def state(self):
+        return self.manager.get_session(self.id)
+
+    @property
+    def goal(self):
+        return GoalManager(self.id)
+
+    def slash(self, text):
+        """A command sent while something else runs, as the event loop does it."""
+        return self.server._execute_slash_command(text, self.state)
+
+    async def send(self, text):
+        return await asyncio.wait_for(
+            self.server.prompt(
+                prompt=[TextContentBlock(type="text", text=text)], session_id=self.id,
+            ),
+            timeout=30,
+        )
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLOVER_HOME", str(tmp_path))
+    goals._DB_CACHE.clear()
+    store = SessionDB(tmp_path / "state.db")
+    goals._DB_CACHE[str(tmp_path)] = store
+    yield store
+    goals._DB_CACHE.clear()
+    store.close()
+
+
+@pytest.fixture
+def judge(monkeypatch):
+    fake = Judge()
+    monkeypatch.setattr(goals, "judge_goal", fake)
+    return fake
+
+
+@pytest.fixture
+def chat(db, judge):
+    return Chat(db)
+
+
+def continuations(chat):
+    return [r for r in chat.agent.runs if r.startswith(GOAL_CONTINUATION_PREFIX)]
+
+
+# -- G1: the goal goes on by itself ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_goal_continues_until_the_judge_says_done(chat, judge):
+    judge.answers[3] = "done"
+    await chat.send("/goal ship it")
+    assert chat.agent.runs[0] == "ship it"
+    assert len(chat.agent.runs) == 3
+    assert len(continuations(chat)) == 2
+    assert [c.response for c in judge.calls] == ["answer 1", "answer 2", "answer 3"]
+    assert chat.goal.state.status == "done"
+    assert chat.id not in chat.server._goal_sessions
+
+
+@pytest.mark.asyncio
+async def test_goal_stops_at_its_turn_limit(chat, monkeypatch):
+    real = GoalManager.set
+    monkeypatch.setattr(GoalManager, "set", lambda self, text: real(self, text, max_turns=5))
+    await chat.send("/goal ship it")
+    assert len(chat.agent.runs) == 5
+    assert chat.goal.state.status == "paused"
+    assert chat.goal.state.turns_used == 5
+
+
+@pytest.mark.asyncio
+async def test_failed_gate_output_reaches_the_next_turn(chat, judge):
+    chat.agent.during[1] = lambda: chat.goal.add_gate("echo RED; exit 3", max_retries=1)
+    await chat.send("/goal ship it")
+    assert "quality gate failed" in chat.agent.runs[1]
+    assert "RED" in chat.agent.runs[1]
+    assert judge.calls == []
+    assert chat.goal.state.status == "paused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["failed", "interrupted"])
+async def test_a_turn_that_did_not_finish_is_not_checked(chat, judge, flag):
+    chat.agent.extra = {flag: True}
+    await chat.send("/goal ship it")
+    assert judge.calls == []
+    assert len(chat.agent.runs) == 1
+    assert chat.goal.is_active()
+
+
+# -- G3: commands sent while the check runs ----------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["continue", "done"])
+async def test_pause_during_the_check_holds(chat, judge, verdict):
+    judge.answers[1] = verdict
+    judge.during[1] = lambda: chat.slash("/goal pause")
+    await chat.send("/goal ship it")
+    assert chat.goal.state.status == "paused"
+    assert len(chat.agent.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_clear_during_the_check_holds(chat, judge):
+    judge.during[1] = lambda: chat.slash("/goal clear")
+    await chat.send("/goal ship it")
+    assert not chat.goal.has_goal()
+    assert len(chat.agent.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_subgoal_added_during_the_check_is_kept_and_used(chat, judge):
+    judge.during[1] = lambda: chat.slash("/subgoal add tests")
+    judge.answers.update({1: "done", 2: "done"})  # check 1 never saw the subgoal
+    await chat.send("/goal ship it")
+    assert chat.goal.state.subgoals == ["add tests"]
+    assert "add tests" in chat.agent.runs[1]
+    assert [c.subgoals for c in judge.calls] == [None, ["add tests"]]
+    assert chat.goal.state.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_new_goal_during_the_check_is_not_overwritten(chat, judge):
+    judge.during[1] = lambda: chat.slash("/goal something else")
+    judge.answers[1] = "done"
+    await chat.send("/goal ship it")
+    assert chat.goal.state.goal == "something else"
+    assert chat.goal.is_active()
+    assert len(chat.agent.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_pause_and_resume_during_the_check_starts_one_turn_only(chat, judge):
+    loop = asyncio.get_running_loop()
+    sent = []
+
+    def pause_then_resume():
+        chat.slash("/goal pause")
+        sent.append(asyncio.run_coroutine_threadsafe(chat.send("/goal resume"), loop))
+        while len(chat.agent.runs) < 2:
+            threading.Event().wait(0.01)
+
+    judge.during[1] = pause_then_resume
+    judge.answers[2] = "done"
+    await chat.send("/goal ship it")
+    await asyncio.wrap_future(sent[0])
+    assert len(chat.agent.runs) == 2
+    assert chat.goal.state.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_message_during_the_check_runs_and_leaves_one_continuation(chat, judge):
+    loop = asyncio.get_running_loop()
+    sent = []
+
+    def user_writes():
+        sent.append(asyncio.run_coroutine_threadsafe(chat.send("by the way"), loop))
+        while len(chat.agent.runs) < 2:
+            threading.Event().wait(0.01)
+
+    judge.during[1] = user_writes
+    judge.answers[3] = "done"
+    await chat.send("/goal ship it")
+    await asyncio.wrap_future(sent[0])
+    assert chat.agent.runs[:2] == ["ship it", "by the way"]
+    assert len(continuations(chat)) == 1
+    assert chat.state.queued_prompts == []
+    assert chat.goal.state.status == "done"
+
+
+# -- G4: a saved goal after an engine restart --------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["load_session", "resume_session", "prompt"])
+async def test_active_goal_survives_a_restart(db, judge, how):
+    first = Chat(db)
+    await first.send("hello")
+    first.slash("/goal ship it")
+
+    chat = Chat(db, session_id=first.id)
+    if how != "prompt":
+        await getattr(chat.server, how)(cwd="/tmp", session_id=chat.id)
+    judge.answers[2] = "done"
+    await chat.send("go on")
+    assert len(judge.calls) == 2
+    assert len(continuations(chat)) == 1
+    assert chat.goal.state.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_paused_goal_stays_paused_after_a_restart(db, judge):
+    first = Chat(db)
+    await first.send("hello")
+    first.slash("/goal ship it")
+    first.slash("/goal pause")
+
+    chat = Chat(db, session_id=first.id)
+    await chat.server.load_session(cwd="/tmp", session_id=chat.id)
+    await chat.send("something else")
+    assert judge.calls == []
+    assert chat.goal.state.status == "paused"
+
+
+# -- G5: resume starts work, Stop pauses -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resume_starts_work_at_once(chat, judge):
+    chat.slash("/goal ship it")
+    chat.slash("/goal pause")
+    judge.answers[1] = "done"
+    await chat.send("/goal resume")
+    assert len(continuations(chat)) == 1
+    assert "ship it" in chat.agent.runs[0]
+    assert chat.goal.state.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_resume_during_a_turn_does_not_add_a_second_one(chat, judge):
+    chat.slash("/goal ship it")
+    chat.slash("/goal pause")
+    outcomes = []
+    chat.agent.during[1] = lambda: outcomes.append(chat.slash("/goal resume"))
+    judge.answers[2] = "done"
+    await chat.send("hello")
+    assert outcomes[0].follow_up_prompt is None
+    assert len(continuations(chat)) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_pauses_the_goal(chat, judge):
+    loop = asyncio.get_running_loop()
+    chat.agent.during[2] = lambda: asyncio.run_coroutine_threadsafe(
+        chat.server.cancel(chat.id), loop,
+    ).result(10)
+    await chat.send("/goal ship it")
+    assert len(chat.agent.runs) == 2
+    assert chat.goal.state.status == "paused"
+
+    # The next message is an ordinary one: no goal check, no old goal text.
+    checks = len(judge.calls)
+    await chat.send("hello")
+    assert chat.agent.runs[2:] == ["hello"]
+    assert len(judge.calls) == checks
+
+
+@pytest.mark.asyncio
+async def test_stop_during_the_check_pauses_the_goal(chat, judge):
+    loop = asyncio.get_running_loop()
+    judge.during[1] = lambda: asyncio.run_coroutine_threadsafe(
+        chat.server.cancel(chat.id), loop,
+    ).result(10)
+    await chat.send("/goal ship it")
+    assert len(chat.agent.runs) == 1
+    assert chat.goal.state.status == "paused"
+
+
+@pytest.mark.asyncio
+async def test_stop_between_check_and_next_turn_holds(chat):
+    """Stop arrives while the client is being told about the next goal turn."""
+    send = chat.conn.session_update
+
+    async def stop_on_continuation(session_id=None, update=None, **kw):
+        await send(session_id, update, **kw)
+        text = getattr(getattr(update, "content", None), "text", "") or ""
+        if text.startswith(GOAL_CONTINUATION_PREFIX):
+            await chat.server.cancel(chat.id)
+
+    chat.conn.session_update = stop_on_continuation
+    await chat.send("/goal ship it")
+    assert len(chat.agent.runs) == 1
+    assert chat.goal.state.status == "paused"
+
+
+@pytest.mark.asyncio
+async def test_typed_stop_pauses_the_goal_and_says_so(chat):
+    chat.slash("/goal ship it")
+    assert "Goal paused" in chat.slash("/stop").text
+    assert chat.goal.state.status == "paused"
+    assert "Goal" not in chat.slash("/stop").text
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_goal_keeps_the_users_queued_prompts(chat):
+    chat.slash("/goal ship it")
+    state = chat.state
+    state.queued_prompts[:] = ["mine", chat.goal.next_continuation_prompt()]
+    chat.slash("/goal pause")
+    assert state.queued_prompts == ["mine"]
+
+
+# -- G16: nothing of a cleared goal is left ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_card_after_clear_has_no_goal(chat):
+    chat.slash("/goal ship it")
+    chat.slash("/subgoal add tests")
+    chat.slash("/goal clear")
+    for command in ("/goal status", "/goal pause", "/goal resume", "/goal"):
+        out = chat.slash(command)
+        assert "ship it" not in out.text
+        assert out.follow_up_prompt is None
+        assert out.card["summary"] == "No active goal"
+        assert out.card["data"]["goal"] is None
+        assert out.card["data"]["state"] == "none"
+        assert out.card["data"]["subgoals"] == []
+    assert chat.slash("/subgoal list").card["data"]["criteria"] == []
+

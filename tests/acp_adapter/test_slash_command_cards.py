@@ -594,56 +594,6 @@ async def test_busy_mode_picker_and_queue_behavior():
 
 
 def test_goal_subgoal_heartbeat_loop_cards(monkeypatch):
-    class FakeGoalManager:
-        _store = {}
-
-        def __init__(self, session_id):
-            self.session_id = session_id
-            self.default_max_turns = 10
-            self.state = self._store.get(session_id)
-
-        def set(self, text):
-            self.state = SimpleNamespace(
-                goal=text, status="active", turns_used=1, max_turns=10,
-                last_verdict=None, paused_reason=None, subgoals=[],
-            )
-            self._store[self.session_id] = self.state
-            return self.state
-
-        def pause(self):
-            if not self.state:
-                return None
-            self.state.status = "paused"
-            return self.state
-
-        def resume(self):
-            if not self.state:
-                return None
-            self.state.status = "active"
-            return self.state
-
-        def clear(self):
-            self._store.pop(self.session_id, None)
-            self.state = None
-
-        def has_goal(self):
-            return self.state is not None
-
-        def status_line(self):
-            return f"Goal: {self.state.goal}" if self.state else "No active goal."
-
-        def add_subgoal(self, text):
-            self.state.subgoals.append(text)
-            return text
-
-        def remove_subgoal(self, idx):
-            return self.state.subgoals.pop(idx - 1)
-
-        def clear_subgoals(self):
-            n = len(self.state.subgoals)
-            self.state.subgoals.clear()
-            return n
-
     class FakeHeartbeatManager:
         _store = {}
 
@@ -682,7 +632,6 @@ def test_goal_subgoal_heartbeat_loop_cards(monkeypatch):
         def status_line(self):
             return "Loop active"
 
-    monkeypatch.setitem(sys.modules, "clover_cli.goals", _fake_mod("clover_cli.goals", GoalManager=FakeGoalManager))
     monkeypatch.setitem(
         sys.modules,
         "clover_cli.heartbeat",
@@ -710,7 +659,7 @@ def test_goal_subgoal_heartbeat_loop_cards(monkeypatch):
     g = acp_agent._execute_slash_command("/goal ship tests", state)
     assert_valid_card(g.card, "goal", "picker")
     assert g.card["data"]["goal"] == "ship tests"
-    assert g.card["data"]["turnsUsed"] == 1
+    assert g.card["data"]["turnsUsed"] == 0
     assert g.follow_up_prompt == "ship tests"
     assert state.session_id in acp_agent._goal_sessions
 

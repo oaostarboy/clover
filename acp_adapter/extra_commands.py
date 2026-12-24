@@ -716,6 +716,9 @@ def _cmd_goal(server: Any, args: str, state: Any) -> CommandOutcome:
     raw = args.strip()
     lower = raw.lower()
     follow_up: Optional[str] = None
+    if raw and lower != "status":
+        # Turns queued for the goal as it was before this command.
+        server._drop_goal_continuations(state)
 
     if not raw or lower == "status":
         text = mgr.status_line()
@@ -727,6 +730,9 @@ def _cmd_goal(server: Any, args: str, state: Any) -> CommandOutcome:
         updated = mgr.resume()
         if updated:
             server._goal_sessions.add(state.session_id)
+            # Start work now. A running turn continues the goal when it ends.
+            if not state.is_running:
+                follow_up = mgr.next_continuation_prompt()
         text = mgr.status_line() if updated else "No paused goal to resume."
     elif lower == "clear":
         mgr.clear()
