@@ -1442,6 +1442,12 @@ def _cmd_rollback(server: Any, args: str, state: Any) -> CommandOutcome:
                 target_hash = full
                 break
 
+    # 5. Still in the history but past the list limit (the safety backup of an
+    # earlier rollback can push a checkpoint off the end of the list).
+    if not target_hash and hasattr(mgr, "find_checkpoint"):
+        target_cp = mgr.find_checkpoint(cwd, arg)
+        target_hash = str(target_cp["hash"]) if target_cp else None
+
     if not target_hash:
         text = f"Checkpoint '{arg}' not found."
         card = build_command_card(

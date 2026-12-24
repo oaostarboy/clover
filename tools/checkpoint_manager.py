@@ -54,12 +54,13 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
 from clover_constants import get_clover_home
 from clover_cli._subprocess_compat import windows_hide_flags
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from utils import env_int
 
@@ -235,6 +236,8 @@ def _ledger_path(store: Path, dir_hash: str) -> Path:
 def _hash_file(path: Path) -> Optional[str]:
     """Streaming sha256 of a file's bytes. None if unreadable/missing."""
     try:
+        if not path.is_file():
+            return None  # opening a FIFO or device would block
         h = hashlib.sha256()
         with open(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -257,6 +260,34 @@ def _load_ledger(store: Path, dir_hash: str) -> Dict[str, Dict]:
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _load_covering_ledger(store: Path, abs_dir: str) -> Optional[Dict[str, Dict]]:
+    """Agent writes recorded under ``abs_dir``, whichever project holds them.
+
+    ``record_agent_write`` files a path under its *project root*, which can sit
+    above or below the folder being restored. Reading only this folder's own
+    ledger would find nothing and turn a safe restore into a full overwrite.
+
+    Returns None when no ledger covers the folder at all; an empty dict means a
+    ledger does cover it and Clover wrote nothing here.
+    """
+    root = Path(abs_dir)
+    covering = {_project_hash(str(p)) for p in (root, *root.parents)}
+    covered = False
+    merged: Dict[str, Dict] = {}
+    for path in (store / _LEDGERS_DIRNAME).glob("*.json"):
+        ledger = _load_ledger(store, path.stem)
+        inside = {
+            name: entry for name, entry in ledger.items()
+            if isinstance(entry, dict) and root in Path(name).parents
+        }
+        if inside or (ledger and path.stem in covering):
+            covered = True
+        for name, entry in inside.items():
+            if name not in merged or entry.get("ts", 0) > merged[name].get("ts", 0):
+                merged[name] = entry
+    return merged if covered else None
 
 
 def _save_ledger(store: Path, dir_hash: str, ledger: Dict[str, Dict]) -> None:
@@ -306,18 +337,23 @@ def _parse_ls_tree_z(ls_out: str) -> Dict[str, Tuple[str, str, str]]:
     return entries
 
 
-def _git_blob_oid(path: Path) -> Optional[str]:
-    """Compute the git SHA-1 blob OID of *path* without invoking git."""
+def _git_blob_oid(path: Path, oid_len: int = 40) -> Optional[str]:
+    """Compute the git blob OID of *path* without invoking git.
+
+    None for anything that is not a readable regular file or symlink (opening
+    a FIFO would block).
+    """
     try:
-        if path.is_symlink():
-            data = os.readlink(path).encode("utf-8", "surrogateescape")
-            h = hashlib.sha1()
+        h = hashlib.sha256() if oid_len == 64 else hashlib.sha1()
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            data = os.fsencode(os.readlink(path))
             h.update(f"blob {len(data)}\0".encode("ascii"))
             h.update(data)
             return h.hexdigest()
-        size = path.stat().st_size
-        h = hashlib.sha1()
-        h.update(f"blob {size}\0".encode("ascii"))
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        h.update(f"blob {st.st_size}\0".encode("ascii"))
         with path.open("rb") as fh:
             while True:
                 chunk = fh.read(65536)
@@ -327,6 +363,135 @@ def _git_blob_oid(path: Path) -> Optional[str]:
         return h.hexdigest()
     except OSError:
         return None
+
+
+def _display_path(rel: str) -> str:
+    """*rel* as text that can always be encoded (file names may be any bytes)."""
+    return rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _existing_blobs(oids: Set[str], store: Path, working_dir: str) -> Set[str]:
+    """The subset of *oids* that are readable blobs in the store."""
+    if not oids:
+        return set()
+    ok, out, _ = _run_git(
+        ["cat-file", "--batch-check"], store, working_dir,
+        timeout=_GIT_TIMEOUT * 2, stdin_text="".join(f"{o}\n" for o in sorted(oids)),
+    )
+    if not ok:
+        return set()
+    rows = (line.split() for line in out.splitlines())
+    return {row[0] for row in rows if len(row) == 3 and row[1] == "blob"}
+
+
+class _BackupProof:
+    """Decides whether files on disk may be replaced or deleted.
+
+    One rule: a path may go only if the pre-rollback backup holds exactly the
+    content that is on disk now. Anything else (ignored, oversize, inside a
+    nested git repo, changed after the backup, unreadable, not a regular file)
+    is unproven and must be left alone.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        entries: Dict[str, Tuple[str, str, str]],
+        exceeds_cap: Callable[[Path], bool],
+    ):
+        self._root = root
+        self._entries = entries
+        self._exceeds_cap = exceeds_cap
+        self._oids: Dict[str, Optional[str]] = {}
+
+    def _mode(self, rel: str) -> Optional[int]:
+        """lstat mode, None if nothing is there. Other OSErrors propagate."""
+        try:
+            return (self._root / rel).lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def same_as(self, rel: str, entry: Optional[Tuple[str, str, str]]) -> bool:
+        """Whether the file at *rel* has the content of a tree *entry*."""
+        if entry is None or entry[1] != "blob":
+            return False
+        try:
+            mode = self._mode(rel)
+        except OSError:
+            return False
+        if mode is None or stat.S_ISLNK(mode) != (entry[0] == "120000"):
+            return False
+        if rel not in self._oids:
+            self._oids[rel] = _git_blob_oid(self._root / rel, len(entry[2]))
+        return self._oids[rel] == entry[2]
+
+    def unchanged(self, rel: str, entry: Tuple[str, str, str]) -> bool:
+        """Whether restoring *entry* over *rel* would be a no-op."""
+        if self.obstacle(rel) is not None or not self.same_as(rel, entry):
+            return False
+        if os.name == "nt" or entry[0] == "120000":
+            return True
+        mode = self._mode(rel) or 0
+        return bool(mode & stat.S_IXUSR) == (entry[0] == "100755")
+
+    def obstacle(self, rel: str) -> Optional[str]:
+        """The parent of *rel* that exists but is not a real folder, if any."""
+        parts = rel.split("/")[:-1]
+        for n in range(1, len(parts) + 1):
+            parent = "/".join(parts[:n])
+            try:
+                mode = self._mode(parent)
+            except OSError:
+                return parent
+            if mode is None:
+                return None
+            if not stat.S_ISDIR(mode):
+                return parent
+        return None
+
+    def _file_reason(self, rel: str) -> Optional[str]:
+        if self.same_as(rel, self._entries.get(rel)):
+            return None
+        return "oversize" if self._exceeds_cap(self._root / rel) else "unbacked"
+
+    def check(self, rel: str) -> Tuple[Optional[str], List[str]]:
+        """``(reason, files)`` for removing whatever is at *rel*.
+
+        ``reason`` is None when every file that would go is in the backup;
+        ``files`` lists them.
+        """
+        try:
+            mode = self._mode(rel)
+        except OSError:
+            return "unbacked", []
+        if mode is None:
+            return None, []
+        if not stat.S_ISDIR(mode):
+            return self._file_reason(rel), [rel]
+
+        files: List[str] = []
+        pending = [rel]
+        while pending:
+            folder = pending.pop()
+            try:
+                with os.scandir(self._root / folder) as it:
+                    children = [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+            except OSError:
+                return "unbacked", []
+            for name, is_dir in children:
+                child = f"{folder}/{name}"
+                if name == ".git":
+                    # A nested repo is only a pointer in the backup: neither
+                    # its files nor its history are stored.
+                    return "unbacked", []
+                if is_dir:
+                    pending.append(child)
+                    continue
+                reason = self._file_reason(child)
+                if reason:
+                    return reason, []
+                files.append(child)
+        return None, files
 
 
 def _git_env(
@@ -398,12 +563,18 @@ def _run_git(
     timeout: int = _GIT_TIMEOUT,
     allowed_returncodes: Optional[Set[int]] = None,
     index_file: Optional[Path] = None,
+    raw: bool = False,
+    stdin_text: Optional[str] = None,
 ) -> Tuple[bool, str, str]:
     """Run a git command against the shared store.  Returns (ok, stdout, stderr).
 
     ``allowed_returncodes`` suppresses error logging for known/expected non-zero
     exits while preserving the normal ``ok = (returncode == 0)`` contract.
     Example: ``git diff --cached --quiet`` returns 1 when changes exist.
+
+    ``raw`` is for output that holds file names (``-z`` listings): stdout is
+    not stripped, and bytes that are not UTF-8 survive a round trip back into
+    git arguments instead of turning into replacement characters.
     """
     normalized_working_dir = _normalize_path(working_dir)
     if not normalized_working_dir.exists():
@@ -423,19 +594,21 @@ def _run_git(
         result = subprocess.run(
             cmd,
             capture_output=True,
-            text=True, encoding='utf-8', errors='replace',
+            text=True, encoding='utf-8',
+            errors='surrogateescape' if raw else 'replace',
             timeout=timeout,
             env=env,
             cwd=str(normalized_working_dir),
-            stdin=subprocess.DEVNULL,
+            **({"stdin": subprocess.DEVNULL} if stdin_text is None
+               else {"input": stdin_text}),
             # Checkpoints fire several bare git calls per turn from the
             # console-less desktop/gateway backend; suppress the per-call
             # conhost flash on Windows (no-op on POSIX).
             creationflags=windows_hide_flags(),
         )
         ok = result.returncode == 0
-        stdout = result.stdout.strip()
-        stderr = result.stderr.strip()
+        stdout = result.stdout if raw else result.stdout.strip()
+        stderr = _display_path(result.stderr.strip()) if raw else result.stderr.strip()
         if not ok and result.returncode not in allowed_returncodes:
             logger.error(
                 "Git command failed: %s (rc=%d) stderr=%s",
@@ -511,6 +684,25 @@ def _migrate_legacy_store(base: Path) -> Optional[Path]:
     return legacy_root
 
 
+def _ensure_exact_content(store: Path) -> None:
+    """Make the store keep and restore file bytes exactly as they are on disk.
+
+    A project's ``.gitattributes`` can ask git to rewrite line endings, encoding
+    or keywords, and the backup would then differ from the user's file.
+    ``info/attributes`` outranks it. Failure is safe: a file whose stored
+    content differs from disk is never treated as backed up.
+    """
+    path = store / "info" / "attributes"
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "* -text -ident -filter !working-tree-encoding\n", encoding="utf-8",
+            )
+    except OSError as exc:
+        logger.warning("Could not write checkpoint attributes %s: %s", path, exc)
+
+
 def _init_store(store: Path, working_dir: str) -> Optional[str]:
     """Initialise the shared shadow store if needed.  Returns error or None.
 
@@ -529,6 +721,7 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
         _migrate_legacy_store(base)
 
     if (store / "HEAD").exists():
+        _ensure_exact_content(store)
         return None
 
     store.mkdir(parents=True, exist_ok=True)
@@ -575,6 +768,7 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
     (info_dir / "exclude").write_text(
         "\n".join(DEFAULT_EXCLUDES) + "\n", encoding="utf-8"
     )
+    _ensure_exact_content(store)
 
     logger.debug("Initialised checkpoint store at %s", store)
     return None
@@ -874,6 +1068,14 @@ class CheckpointManager:
         and ``skipped`` lists files the user hand-edited after Clover'
         last write or that Clover never wrote at all.
         """
+        plan = self._safe_restore_plan(working_dir, commit_hash)
+        for key in ("restore", "skipped"):
+            if key in plan:
+                plan[key] = [_display_path(rel) for rel in plan[key]]
+        return plan
+
+    def _safe_restore_plan(self, working_dir: str, commit_hash: str) -> Dict:
+        """:meth:`safe_restore_plan` with exact (possibly undecodable) names."""
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
@@ -886,12 +1088,14 @@ class CheckpointManager:
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
 
+        _ensure_exact_content(store)
         # Stage the current tree so the name-only diff sees new files too.
         _run_git(["add", "-A"], store, abs_dir,
                  timeout=_GIT_TIMEOUT * 2, index_file=index_file)
         ok, names_out, err = _run_git(
-            ["diff", "--name-only", commit_hash, "--cached"],
-            store, abs_dir, index_file=index_file,
+            # --no-renames: a rename would list only the new name.
+            ["diff", "--name-only", "--no-renames", "-z", commit_hash, "--cached"],
+            store, abs_dir, index_file=index_file, raw=True,
         )
         # Reset the index back to the project ref so it doesn't drift.
         _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
@@ -899,8 +1103,8 @@ class CheckpointManager:
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
-        ledger = _load_ledger(store, dir_hash)
-        if not ledger:
+        ledger = _load_covering_ledger(store, abs_dir)
+        if ledger is None:
             # No agent-write ledger yet (pre-existing store, or Clover has
             # not written any files here since the ledger was introduced).
             # Signal callers to fall back to a full restore rather than
@@ -909,8 +1113,7 @@ class CheckpointManager:
                     "ledger_empty": True}
         restore: List[str] = []
         skipped: List[str] = []
-        for rel in names_out.splitlines():
-            rel = rel.strip()
+        for rel in names_out.split("\x00"):
             if not rel:
                 continue
             abs_path = Path(abs_dir) / rel
@@ -1006,6 +1209,28 @@ class CheckpointManager:
                     self._parse_shortstat(stat_out, entry)
                 results.append(entry)
         return results
+
+    def find_checkpoint(self, working_dir: str, ref: str) -> Optional[Dict]:
+        """Find a checkpoint by hash prefix, including ones past the list limit.
+
+        The pre-rollback backup can push the checkpoint just restored off the
+        end of :meth:`list_checkpoints` while it is still in the history.
+        """
+        if _validate_commit_hash(ref):
+            return None
+        abs_dir = str(_normalize_path(working_dir))
+        store = _store_path(CHECKPOINT_BASE)
+        if not (store / "HEAD").exists():
+            return None
+        ok, out, _ = _run_git(
+            ["log", _ref_name(_project_hash(abs_dir)), "--format=%H|%h|%aI|%s"],
+            store, abs_dir, allowed_returncodes={128, 129},
+        )
+        rows = [line.split("|", 3) for line in out.splitlines()] if ok else []
+        found = [r for r in rows if len(r) == 4 and r[0].startswith(ref.lower())]
+        if len(found) != 1:
+            return None
+        return dict(zip(("hash", "short_hash", "timestamp", "reason"), found[0]))
 
     def list_all_checkpoints(self) -> List[Dict]:
         """List checkpoints across every registered project (most recent first).
@@ -1141,6 +1366,12 @@ class CheckpointManager:
         ``skipped_oversize`` listing paths kept because the size cap excluded
         them from every checkpoint, and — only when a delete failed —
         ``failed_deletes`` listing paths that could not be removed.
+
+        In every mode, a file is replaced or deleted only when the pre-rollback
+        backup provably holds its current content (see :class:`_BackupProof`).
+        Other paths are left alone and listed in ``skipped_unbacked`` or
+        ``skipped_oversize``. If git fails midway the result has ``partial``
+        and lists what was and was not changed.
         """
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
@@ -1171,7 +1402,7 @@ class CheckpointManager:
         failed_deletes: List[str] = []
         restore_paths: Optional[List[str]] = None
         if safe and not file_path:
-            plan = self.safe_restore_plan(abs_dir, commit_hash)
+            plan = self._safe_restore_plan(abs_dir, commit_hash)
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
@@ -1180,7 +1411,7 @@ class CheckpointManager:
                 restore_paths = None
             else:
                 restore_paths = plan["restore"]
-                skipped_user_edits = plan["skipped"]
+                skipped_user_edits = [_display_path(r) for r in plan["skipped"]]
                 if not restore_paths:
                     return {
                         "success": True,
@@ -1241,7 +1472,7 @@ class CheckpointManager:
 
         ok_target_ls, target_ls_out, target_ls_err = _run_git(
             ["ls-tree", "-r", "-z", commit_hash],
-            store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+            store, abs_dir, timeout=_GIT_TIMEOUT * 2, raw=True,
         )
         if not ok_target_ls:
             return {
@@ -1260,9 +1491,6 @@ class CheckpointManager:
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
         abs_dir_path = Path(abs_dir)
-        unbacked_oversize = {
-            p.replace("\\", "/") for p in (backup.get("skipped_oversize") or [])
-        }
         backup_commit = backup.get("hash")
         if not backup_commit and backup.get("status") == "unchanged":
             ok_ref, ref_sha, _ = _run_git(
@@ -1276,7 +1504,7 @@ class CheckpointManager:
         if backup_commit:
             ok_backup_ls, backup_ls_out, backup_ls_err = _run_git(
                 ["ls-tree", "-r", "-z", backup_commit],
-                store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+                store, abs_dir, timeout=_GIT_TIMEOUT * 2, raw=True,
             )
             if not ok_backup_ls:
                 return {
@@ -1293,168 +1521,166 @@ class CheckpointManager:
                 }
             backup_entries = _parse_ls_tree_z(backup_ls_out)
 
-        def _classify_unbacked(rel: str, *, will_delete: bool) -> Optional[str]:
-            """Return 'oversize', 'unbacked', or None if *rel* is safe to modify."""
-            disk_path = abs_dir_path / rel
-            if not disk_path.exists() and not disk_path.is_symlink():
-                # Nothing on disk to lose (restoring a deleted file or no-op delete).
-                return None
-            if rel in unbacked_oversize:
-                return "oversize"
-            if rel in backup_entries:
-                return None
-            # Not stored in the pre-rollback snapshot: never overwrite or delete
-            # unless disk already matches the target blob byte-for-byte.
-            if self._exceeds_size_cap(disk_path):
-                return "oversize"
-            if not will_delete and rel in target_entries:
-                _t_mode, t_type, t_oid = target_entries[rel]
-                if t_type == "blob" and _git_blob_oid(disk_path) == t_oid:
-                    return None
-            return "unbacked"
+        # A blob the store lost is no backup, whatever the tree says.
+        stored = _existing_blobs(
+            {oid for _m, kind, oid in backup_entries.values() if kind == "blob"},
+            store, abs_dir,
+        )
+        proof = _BackupProof(
+            abs_dir_path,
+            {rel: e for rel, e in backup_entries.items() if e[2] in stored},
+            self._exceeds_size_cap,
+        )
 
-        def _verify_target_blobs(paths: List[str]) -> Optional[Dict]:
-            """Ensure every target blob object exists before modifying disk."""
-            checked_oids: Set[str] = set()
-            for rel in paths:
-                entry = target_entries.get(rel)
-                if entry is None:
-                    continue
-                _mode, obj_type, oid = entry
-                if obj_type != "blob" or oid in checked_oids:
-                    continue
-                checked_oids.add(oid)
-                ok_blob, _, err_blob = _run_git(
-                    ["cat-file", "-e", oid],
-                    store, abs_dir, allowed_returncodes={1, 128},
-                )
-                if not ok_blob:
-                    return {
-                        "success": False,
-                        "error": (
-                            f"Checkpoint '{commit_hash[:8]}' is missing object data "
-                            f"for '{rel}' ({oid[:8]}); "
-                            "restore aborted so no files were changed."
-                        ),
-                        "debug": err_blob or None,
-                        "skipped_user_edits": skipped_user_edits,
-                        "skipped_oversize": kept_oversize,
-                        **({"skipped_unbacked": kept_unbacked} if kept_unbacked else {}),
-                    }
-            return None
+        def _keep(rel: str, reason: str) -> None:
+            kept = kept_oversize if reason == "oversize" else kept_unbacked
+            shown = _display_path(rel)
+            if shown not in kept:
+                kept.append(shown)
 
-        full_restored_files: Optional[List[str]] = None
         if restore_paths is not None:
-            # Split into files present in the checkpoint tree (checkout) and
-            # Clover-created files absent from it (delete to restore state).
-            checkout_targets: List[str] = []
-            delete_targets: List[str] = []
-            for rel in restore_paths:
-                rel_norm = rel.replace("\\", "/")
-                if rel_norm in target_entries:
-                    skip_reason = _classify_unbacked(rel_norm, will_delete=False)
-                    if skip_reason == "oversize":
-                        kept_oversize.append(rel_norm)
-                    elif skip_reason == "unbacked":
-                        kept_unbacked.append(rel_norm)
-                    else:
-                        checkout_targets.append(rel_norm)
-                else:
-                    skip_reason = _classify_unbacked(rel_norm, will_delete=True)
-                    if skip_reason == "oversize":
-                        kept_oversize.append(rel_norm)
-                    elif skip_reason == "unbacked":
-                        kept_unbacked.append(rel_norm)
-                    else:
-                        delete_targets.append(rel_norm)
-            # Check all target blobs BEFORE unlinking any files on disk so a
-            # damaged store aborts cleanly without partial deletions.
-            blob_err = _verify_target_blobs(checkout_targets)
-            if blob_err is not None:
-                return blob_err
-            for rel in delete_targets:
-                try:
-                    target = abs_dir_path / rel
-                    if target.is_file() or target.is_symlink():
-                        target.unlink()
-                except OSError as exc:
-                    logger.warning(
-                        "Safe restore: could not remove %s: %s", rel, exc,
-                    )
-                    failed_deletes.append(rel)
-            if not checkout_targets:
-                ok, stdout, err = True, "", ""
-            else:
-                ok, stdout, err = True, "", ""
-                BATCH = 200
-                for i in range(0, len(checkout_targets), BATCH):
-                    chunk = checkout_targets[i:i + BATCH]
-                    ok, stdout, err = _run_git(
-                        ["checkout", commit_hash, "--", *chunk],
-                        store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                        index_file=index_file,
-                    )
-                    if not ok:
-                        break
+            wanted = [rel for rel in restore_paths if rel in target_entries]
+            unwanted = [rel for rel in restore_paths if rel not in target_entries]
         elif file_path:
-            rel_norm = file_path.replace("\\", "/")
-            skip_reason = _classify_unbacked(rel_norm, will_delete=False)
-            if skip_reason == "oversize":
-                kept_oversize.append(rel_norm)
-                full_restored_files = []
-                ok, stdout, err = True, "", ""
-            elif skip_reason == "unbacked":
-                kept_unbacked.append(rel_norm)
-                full_restored_files = []
-                ok, stdout, err = True, "", ""
-            else:
-                blob_err = _verify_target_blobs([rel_norm])
-                if blob_err is not None:
-                    return blob_err
-                ok, stdout, err = _run_git(
-                    ["checkout", commit_hash, "--", rel_norm],
-                    store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                    index_file=index_file,
-                )
+            rel_file = os.path.normpath(file_path).replace(os.sep, "/")
+            wanted = [
+                rel for rel in target_entries
+                if rel_file == "." or rel == rel_file or rel.startswith(rel_file + "/")
+            ]
+            unwanted = []
+            if not wanted:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Restore failed: '{_display_path(file_path)}' is not in "
+                        f"checkpoint '{commit_hash[:8]}'; no files were changed."
+                    ),
+                }
         else:
-            commit_paths = list(target_entries.keys())
-            checkout_targets = []
-            for rel in commit_paths:
-                skip_reason = _classify_unbacked(rel, will_delete=False)
-                if skip_reason == "oversize":
-                    kept_oversize.append(rel)
-                elif skip_reason == "unbacked":
-                    kept_unbacked.append(rel)
-                else:
-                    checkout_targets.append(rel)
-            blob_err = _verify_target_blobs(checkout_targets)
-            if blob_err is not None:
-                return blob_err
-            if kept_oversize or kept_unbacked:
-                full_restored_files = checkout_targets
-                ok, stdout, err = True, "", ""
-                BATCH = 200
-                for i in range(0, len(checkout_targets), BATCH):
-                    chunk = checkout_targets[i:i + BATCH]
-                    ok, stdout, err = _run_git(
-                        ["checkout", commit_hash, "--", *chunk],
-                        store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                        index_file=index_file,
-                    )
-                    if not ok:
-                        break
-            elif not checkout_targets:
-                ok, stdout, err = True, "", ""
-            else:
-                ok, stdout, err = _run_git(
-                    ["checkout", commit_hash, "--", "."],
-                    store, abs_dir, timeout=_GIT_TIMEOUT * 2,
-                    index_file=index_file,
+            wanted, unwanted = list(target_entries), []
+
+        # In safe mode only Clover-authored files may make way for a restored one.
+        may_replace = None if restore_paths is None else set(restore_paths)
+        checkout_targets: List[str] = []
+        for rel in wanted:
+            obstacle = proof.obstacle(rel)
+            if target_entries[rel][1] != "blob":
+                # A nested repo: the checkpoint has no content to put back, so
+                # never clear the way for it.
+                here = abs_dir_path / (obstacle or rel)
+                if os.path.lexists(here) and (here.is_symlink() or not here.is_dir()):
+                    _keep(obstacle or rel, "unbacked")
+                continue
+            if proof.unchanged(rel, target_entries[rel]):
+                continue
+            # Git clears a file out of a folder's way, and a folder out of a
+            # file's way, so check what is really standing there.
+            victim = obstacle or rel
+            reason, files = proof.check(victim)
+            if reason and not (
+                victim == rel and proof.same_as(rel, target_entries[rel])
+            ):
+                _keep(victim, reason)
+                continue
+            users = [f for f in files if may_replace is not None and f not in may_replace]
+            if users:
+                skipped_user_edits.extend(
+                    f for f in map(_display_path, users) if f not in skipped_user_edits
                 )
+                continue
+            checkout_targets.append(rel)
+
+        delete_targets: List[str] = []
+        for rel in unwanted:
+            obstacle = proof.obstacle(rel)
+            reason, _files = proof.check(obstacle or rel)
+            if reason:
+                _keep(obstacle or rel, reason)
+            elif not obstacle:
+                delete_targets.append(rel)
+
+        # Check all target blobs BEFORE changing any files on disk so a
+        # damaged store aborts cleanly without partial deletions.
+        present = _existing_blobs(
+            {target_entries[rel][2] for rel in checkout_targets}, store, abs_dir,
+        )
+        for rel in checkout_targets:
+            oid = target_entries[rel][2]
+            if oid not in present:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Checkpoint '{commit_hash[:8]}' is missing object data "
+                        f"for '{_display_path(rel)}' ({oid[:8]}); "
+                        "restore aborted so no files were changed."
+                    ),
+                    "skipped_user_edits": skipped_user_edits,
+                    "skipped_oversize": kept_oversize,
+                    **({"skipped_unbacked": kept_unbacked} if kept_unbacked else {}),
+                }
+
+        removed: List[str] = []
+        for rel in delete_targets:
+            try:
+                target = abs_dir_path / rel
+                if target.is_file() or target.is_symlink():
+                    target.unlink()
+                removed.append(rel)
+            except OSError as exc:
+                logger.warning(
+                    "Safe restore: could not remove %s: %s", _display_path(rel), exc,
+                )
+                failed_deletes.append(_display_path(rel))
+
+        ok, err = True, ""
+        BATCH = 200
+        for i in range(0, len(checkout_targets), BATCH):
+            ok, _, err = _run_git(
+                ["checkout", commit_hash, "--", *checkout_targets[i:i + BATCH]],
+                store, abs_dir, timeout=_GIT_TIMEOUT * 2,
+                index_file=index_file,
+            )
+            if not ok:
+                break
 
         if not ok:
-            return {"success": False, "error": f"Restore failed: {err}",
-                    "debug": err or None}
+            # Git may have written some files before it failed: read the disk
+            # again and say exactly what changed.
+            after = _BackupProof(abs_dir_path, {}, self._exceeds_size_cap)
+            done, not_done = [], []
+            for rel in checkout_targets:
+                matches = after.unchanged(rel, target_entries[rel])
+                (done if matches else not_done).append(_display_path(rel))
+            gone = [_display_path(rel) for rel in removed]
+            partial = bool(done or gone)
+
+            def _names(paths: List[str]) -> str:
+                more = f" (+{len(paths) - 10} more)" if len(paths) > 10 else ""
+                return ", ".join(paths[:10]) + more
+
+            message = f"Restore failed: {err}"
+            if partial:
+                message = f"Restore only partly done: {err}"
+                if gone:
+                    message += f"\nRemoved: {_names(gone)}"
+                if done:
+                    message += f"\nRestored: {_names(done)}"
+            if not_done:
+                message += f"\nNot restored: {_names(not_done)}"
+            if backup_commit:
+                message += (
+                    "\nThe files as they were before are in checkpoint "
+                    f"{backup_commit[:8]}."
+                )
+            return {
+                "success": False, "error": message, "debug": err or None,
+                "partial": partial, "removed_files": gone,
+                "restored_files": done, "not_restored": not_done,
+                "skipped_user_edits": skipped_user_edits,
+                "skipped_oversize": kept_oversize,
+                **({"skipped_unbacked": kept_unbacked} if kept_unbacked else {}),
+                **({"failed_deletes": failed_deletes} if failed_deletes else {}),
+            }
 
         ok2, reason_out, _ = _run_git(
             ["log", "--format=%s", "-1", commit_hash], store, abs_dir,
@@ -1470,12 +1696,11 @@ class CheckpointManager:
         if file_path:
             result["file"] = file_path
         if restore_paths is not None:
-            # Only what was actually acted on. A kept oversize/unbacked path
-            # was not restored (and a failed unlink left the file in place),
-            # and reporting any of them as restored would hide skipped files.
-            not_restored = set(kept_oversize) | set(kept_unbacked) | set(failed_deletes)
+            # Only what was actually acted on: reporting a kept path (or a
+            # failed unlink) as restored would hide skipped files.
+            acted_on = set(checkout_targets) | set(removed)
             result["restored_files"] = [
-                rel for rel in restore_paths if rel.replace("\\", "/") not in not_restored
+                _display_path(rel) for rel in restore_paths if rel in acted_on
             ]
             result["skipped_user_edits"] = skipped_user_edits
             result["skipped_oversize"] = kept_oversize
@@ -1487,8 +1712,7 @@ class CheckpointManager:
             result["skipped_oversize"] = kept_oversize
             if kept_unbacked:
                 result["skipped_unbacked"] = kept_unbacked
-            if full_restored_files is not None:
-                result["restored_files"] = full_restored_files
+            result["restored_files"] = [_display_path(r) for r in checkout_targets]
         return result
 
     def get_working_dir_for_path(self, file_path: str) -> str:
@@ -1722,12 +1946,10 @@ class CheckpointManager:
             return []
         ok, stdout, _ = _run_git(
             ["ls-files", "--cached", "-z"],
-            store, working_dir, index_file=index_file,
+            store, working_dir, index_file=index_file, raw=True,
         )
         if not ok or not stdout:
             return []
-        # ls-files -z output is NUL-separated. _run_git strips trailing
-        # whitespace but that leaves NULs alone; rebuild list.
         paths = [p for p in stdout.split("\x00") if p]
         abs_workdir = _normalize_path(working_dir)
         # Same predicate safe restore consults, called rather than restated:

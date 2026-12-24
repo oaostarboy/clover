@@ -155,7 +155,9 @@ class CLICommandsMixin:
             safe=not restore_all and not file_path,
         )
         if result["success"]:
-            if file_path:
+            if file_path and result.get("restored_files") == []:
+                print(f"  ⚠️ {file_path} was not restored:")
+            elif file_path:
                 print(f"  ✅ Restored {file_path} from checkpoint {result['restored_to']}: {result['reason']}")
             else:
                 print(f"  ✅ Restored to checkpoint {result['restored_to']}: {result['reason']}")
@@ -170,6 +172,11 @@ class CLICommandsMixin:
                 shown = ", ".join(oversize[:5])
                 more = f" (+{len(oversize) - 5} more)" if len(oversize) > 5 else ""
                 print(f"  ↷ Kept (too large for checkpoints, no stored copy to revert to): {shown}{more}")
+            unbacked = result.get("skipped_unbacked") or []
+            if unbacked:
+                shown = ", ".join(unbacked[:5])
+                more = f" (+{len(unbacked) - 5} more)" if len(unbacked) > 5 else ""
+                print(f"  ↷ Kept (not in the safety backup): {shown}{more}")
             failed = result.get("failed_deletes") or []
             if failed:
                 shown = ", ".join(failed[:5])

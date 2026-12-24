@@ -181,6 +181,9 @@ class SessionState:
     runtime_lock: Any = field(default_factory=Lock)
     current_prompt_text: str = ""
     interrupted_prompt_text: str = ""
+    # Prompt a command expanded into -> what the user typed (/undo reports the
+    # latter). In memory only: after a restart /undo reports the prompt.
+    typed_commands: Dict[str, str] = field(default_factory=dict)
     busy_mode: str = "steer"
 
 

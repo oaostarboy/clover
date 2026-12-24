@@ -1417,3 +1417,56 @@ def test_undo_card_includes_undone_user_texts_in_chronological_order(tmp_path):
     noop = acp_agent._execute_slash_command("/undo", state)
     assert noop.card["data"]["status"] == "noop"
     assert "undoneUserTexts" not in noop.card["data"]
+
+
+def test_undo_reports_what_the_user_typed_not_the_expanded_prompt(tmp_path):
+    """A client matches chat bubbles by this text; retry still needs the prompt."""
+    import asyncio
+
+    from acp.schema import TextContentBlock
+
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    db = SessionDB(tmp_path / "state.db")
+    sm = SessionManager(agent_factory=lambda **_k: FakeAgent(), db=db)
+    acp_agent = CloverACPAgent(session_manager=sm)
+    state = sm.create_session(cwd=str(tmp_path))
+    asyncio.run(acp_agent.prompt(
+        prompt=[TextContentBlock(type="text", text="/learn how I deploy")],
+        session_id=state.session_id,
+    ))
+    assert state.history[0]["role"] == "user"
+    assert state.history[0]["content"].startswith("[/learn]")
+
+    out = acp_agent._execute_slash_command("/undo", state)
+    assert out.card["data"]["undoneUserTexts"] == ["/learn how I deploy"]
+
+
+def test_rollback_same_checkpoint_twice_with_full_history(tmp_path, monkeypatch):
+    import tools.checkpoint_manager as cm
+    from acp_adapter import extra_commands
+    from acp_adapter.server import CloverACPAgent
+    from acp_adapter.session import SessionManager
+    from clover_state import SessionDB
+
+    monkeypatch.setattr(cm, "CHECKPOINT_BASE", tmp_path / "checkpoints")
+    monkeypatch.setattr(extra_commands, "_load_checkpoint_settings", lambda: {
+        "enabled": True, "max_snapshots": 3, "max_total_size_mb": 500, "max_file_size_mb": 10,
+    })
+    project = tmp_path / "project"
+    project.mkdir()
+    mgr = cm.CheckpointManager(enabled=True, max_snapshots=3)
+    for i in range(3):
+        (project / "a.txt").write_text(f"v{i}")
+        assert mgr._take(str(project), f"s{i}")
+    oldest = mgr.list_checkpoints(str(project))[-1]["short_hash"]
+    sm = SessionManager(agent_factory=lambda **_k: FakeAgent(), db=SessionDB(tmp_path / "state.db"))
+    acp_agent = CloverACPAgent(session_manager=sm)
+    state = sm.create_session(cwd=str(project))
+    for text in ("first", "second"):
+        (project / "a.txt").write_text(text)
+        out = acp_agent._execute_slash_command(f"/rollback {oldest} --all --confirm", state)
+        assert out.card["data"]["status"] == "done", out.text
+        assert (project / "a.txt").read_text() == "v0"

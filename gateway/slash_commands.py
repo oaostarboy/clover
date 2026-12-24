@@ -4176,6 +4176,14 @@ class GatewaySlashCommandsMixin:
                     "gateway.rollback.kept_oversize",
                     files=shown + more,
                 )
+            unbacked = result.get("skipped_unbacked") or []
+            if unbacked:
+                shown = ", ".join(unbacked[:5])
+                more = f" (+{len(unbacked) - 5})" if len(unbacked) > 5 else ""
+                msg += "\n" + t(
+                    "gateway.rollback.kept_unbacked",
+                    files=shown + more,
+                )
             failed = result.get("failed_deletes") or []
             if failed:
                 shown = ", ".join(failed[:5])

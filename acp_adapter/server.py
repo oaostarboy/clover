@@ -2174,6 +2174,7 @@ class CloverACPAgent(acp.Agent):
                         await self._send_session_info_update(session_id)
                     await self._send_usage_update(state)
                 if outcome.follow_up_prompt:
+                    state.typed_commands[outcome.follow_up_prompt.strip()] = user_text
                     return await self.prompt(
                         prompt=[TextContentBlock(type="text", text=outcome.follow_up_prompt)],
                         session_id=session_id,
@@ -3116,8 +3117,9 @@ class CloverACPAgent(acp.Agent):
             return str(val)
 
         # Chronological order from oldest-removed to newest-removed.
-        undone_user_texts = [_msg_text(state.history[i].get("content")) for i in user_idx[-n:]]
-        content = undone_user_texts[0] if undone_user_texts else ""
+        sent_texts = [_msg_text(state.history[i].get("content")) for i in user_idx[-n:]]
+        content = sent_texts[0] if sent_texts else ""
+        undone_user_texts = [state.typed_commands.get(text.strip(), text) for text in sent_texts]
         removed = len(state.history) - cut
         prev_history = list(state.history)
         del state.history[cut:]

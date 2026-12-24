@@ -1758,7 +1758,9 @@ class TestRestoreOnlyTouchesBackedUpFiles:
         if mode != "single":
             assert (work_dir / "main.py").read_text() == "print('hello')\n"
 
-    @pytest.mark.parametrize("name,content", [(".env", "SECRET"), ("big.csv", BIG)])
+    @pytest.mark.parametrize(
+        "name,content", [(".env", "SECRET"), ("big.csv", BIG)], ids=["ignored", "oversize"],
+    )
     def test_folder_with_one_unbacked_file_is_kept(self, cap_mgr, work_dir, name, content):
         (work_dir / "x").write_text("old x")
         base = _snap(cap_mgr, work_dir)
@@ -1771,6 +1773,28 @@ class TestRestoreOnlyTouchesBackedUpFiles:
         assert (work_dir / "x" / name).read_text() == content
         assert (work_dir / "x" / "ok").read_text() == "ok"
         assert "x" in res.get("skipped_unbacked", []) + res.get("skipped_oversize", [])
+
+    def test_backed_up_folder_where_checkpoint_has_file_is_replaced(self, cap_mgr, work_dir):
+        (work_dir / "x").write_text("old x")
+        base = _snap(cap_mgr, work_dir)
+        (work_dir / "x").unlink()
+        (work_dir / "x" / "y").mkdir(parents=True)
+        (work_dir / "x" / "y" / "f").write_text("small")
+
+        assert "skipped_unbacked" not in cap_mgr.restore(str(work_dir), base)
+        assert (work_dir / "x").read_text() == "old x"
+        backup = cap_mgr.list_checkpoints(str(work_dir))[0]["hash"]
+        assert cap_mgr.restore(str(work_dir), backup)["success"] is True
+        assert (work_dir / "x" / "y" / "f").read_text() == "small"
+
+    def test_deleted_nested_repo_is_not_reported_as_kept(self, cap_mgr, work_dir):
+        _nested_repo(work_dir / "sub")
+        base = _snap(cap_mgr, work_dir)
+        shutil.rmtree(work_dir / "sub")
+        (work_dir / "main.py").write_text("changed")
+        res = cap_mgr.restore(str(work_dir), base)
+        assert res["success"] is True
+        assert "skipped_unbacked" not in res
 
     def test_checkpointed_nested_repo_replaced_by_file(self, cap_mgr, work_dir):
         """A checkpoint holds no content for a nested repo, so it has nothing
@@ -1875,12 +1899,13 @@ class TestRestoreOnlyTouchesBackedUpFiles:
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
     def test_fifo_where_checkpoint_has_file_is_kept_without_hanging(self, cap_mgr, work_dir):
+        """Git cannot store a FIFO, so the backup fails and nothing is touched."""
         base = _snap(cap_mgr, work_dir)
         (work_dir / "main.py").unlink()
         os.mkfifo(work_dir / "main.py")
         res = cap_mgr.restore(str(work_dir), base)
+        assert res["backup_failed"] is True
         assert (work_dir / "main.py").is_fifo()
-        assert res["skipped_unbacked"] == ["main.py"]
 
 
 class TestSafeRestorePlanNamesAndLedgers:
