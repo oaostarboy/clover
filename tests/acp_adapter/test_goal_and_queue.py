@@ -652,14 +652,14 @@ class Host:
                 self.updates.append(message["params"])
         writer.close()
 
-    async def connect(self, server):
+    async def connect(self, server, **capabilities):
         self._listener = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=2**20)
         port = self._listener.sockets[0].getsockname()[1]
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         self._conn = AgentSideConnection(server, writer, reader)
         await server.initialize(
             protocol_version=1,
-            client_capabilities=ClientCapabilities(field_meta={"clover": {"helperJobs": 1}}),
+            client_capabilities=ClientCapabilities(field_meta={"clover": {"helperJobs": 1, **capabilities}}),
         )
         server._completion_watcher.cancel()
 
@@ -686,6 +686,16 @@ class Host:
 
 @pytest_asyncio.fixture
 async def app(chat):
+    host = Host()
+    await host.connect(chat.server, commandCards=1)
+    chat.host = host
+    yield chat
+    await host.close()
+
+
+@pytest_asyncio.fixture
+async def old_app(chat):
+    """A host from before command cards: it drops them without a word."""
     host = Host()
     await host.connect(chat.server)
     chat.host = host
@@ -898,3 +908,46 @@ async def test_stop_right_after_the_goal_card_holds(chat, judge, command):
     await chat.send("/goal resume")
     assert len(chat.agent.runs) == 2
     assert chat.goal.state.status == "done"
+
+
+# -- A host that does not know command cards ---------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["done", "out of turns", "on hold", "failed"])
+async def test_an_old_host_gets_the_notice_as_reply_text(old_app, judge, monkeypatch, ending):
+    app = old_app
+    if ending == "done":
+        judge.answers[1] = "done"
+        said = "Goal achieved: judge 1"
+    elif ending == "out of turns":
+        real = GoalManager.set
+        monkeypatch.setattr(GoalManager, "set", lambda self, text: real(self, text, max_turns=1))
+        said = "1/1 turns used"
+    elif ending == "on hold":
+        app.agent.during[1] = lambda: app.goal.wait_for_seconds(600, reason="the build")
+        said = "Goal on hold for about 10 min"
+    else:
+        app.agent.during[1] = crash
+        said = "Goal on hold: the last turn failed."
+    await app.send("/goal ship it")
+    assert await notices(app) == []
+    assert app.host.reply_text().count(said) == 1
+
+
+@pytest.mark.parametrize(
+    "clover, known",
+    [
+        ({"commandCards": 1}, True),
+        ({"helperJobs": 1}, False),
+        ({"helperJobs": 1, "commandCards": 0}, False),
+        ({"command_cards": 1}, False),
+        (None, False),
+    ],
+)
+def test_only_the_command_cards_flag_counts(clover, known):
+    from acp_adapter.completions import knows_command_cards
+
+    assert knows_command_cards(ClientCapabilities(field_meta={"clover": clover})) is known
+    assert knows_command_cards({"_meta": {"clover": clover}}) is known
+    assert knows_command_cards(None) is False

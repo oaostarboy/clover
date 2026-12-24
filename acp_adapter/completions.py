@@ -43,15 +43,28 @@ class PendingCompletion:
     claims: List[str] = field(default_factory=list)
 
 
-def wants_helper_jobs(client_capabilities: Any) -> bool:
-    """Whether the ACP client opted in via ``_meta.clover.helperJobs``."""
+def _clover_capability(client_capabilities: Any, name: str) -> Any:
+    """The value of ``_meta.clover.<name>`` in the client's capabilities."""
     meta = getattr(client_capabilities, "field_meta", None)
     if meta is None and isinstance(client_capabilities, dict):
         meta = client_capabilities.get("_meta")
     if not isinstance(meta, dict):
-        return False
+        return None
     clover = meta.get("clover")
-    return isinstance(clover, dict) and bool(clover.get("helperJobs"))
+    return clover.get(name) if isinstance(clover, dict) else None
+
+
+def wants_helper_jobs(client_capabilities: Any) -> bool:
+    """Whether the ACP client opted in via ``_meta.clover.helperJobs``."""
+    return bool(_clover_capability(client_capabilities, "helperJobs"))
+
+
+def knows_command_cards(client_capabilities: Any) -> bool:
+    """Whether the client shows ``command_card`` updates (``commandCards: 1``).
+
+    Hosts that only announce ``helperJobs`` drop that update without a word.
+    """
+    return _clover_capability(client_capabilities, "commandCards") == 1
 
 
 def completion_id_from_kwargs(kwargs: Dict[str, Any]) -> Optional[str]:

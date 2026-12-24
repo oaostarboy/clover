@@ -794,6 +794,8 @@ class CloverACPAgent(acp.Agent):
         self._conn: Optional[acp.Client] = None
         # Background helper completions (opt-in: _meta.clover.helperJobs).
         self._helper_jobs = False
+        # The client shows command cards sent on their own (_meta.clover.commandCards).
+        self._command_cards = False
         self._completion_broker = None
         self._completion_watcher: Optional[asyncio.Task] = None
         # Turn accounting for the post-update reload watcher (reload_watch.py).
@@ -886,8 +888,8 @@ class CloverACPAgent(acp.Agent):
         session_id = goal_mgr.session_id
         # The SDK validates update kinds and has no public call for our own.
         wire = getattr(self._conn, "_conn", None)
-        if not self._helper_jobs or wire is None:
-            # Other ACP clients only know reply text; they join text chunks.
+        if not self._command_cards or wire is None:
+            # Older hosts and other ACP clients only know reply text; they join text chunks.
             await self._conn.session_update(
                 session_id, acp.update_agent_message_text(f"\n\n{text}")
             )
@@ -1591,8 +1593,9 @@ class CloverACPAgent(acp.Agent):
             resolved_protocol_version,
         )
 
-        from acp_adapter.completions import wants_helper_jobs
+        from acp_adapter.completions import knows_command_cards, wants_helper_jobs
 
+        self._command_cards = knows_command_cards(client_capabilities)
         self._helper_jobs = wants_helper_jobs(client_capabilities)
         if self._helper_jobs:
             self._start_completion_watcher()
