@@ -14,6 +14,7 @@ Import chain (circular-import safe):
     run_agent.py, cli.py, batch_runner.py, etc.
 """
 
+from tools.no_tools import no_tools_mode, refusal
 import ast
 import functools
 import importlib
@@ -1149,6 +1150,8 @@ class ToolRegistry:
         * All exceptions are caught and returned as ``{"error": "..."}``
           for consistent error format.
         """
+        if no_tools_mode():
+            return refusal(name)
         entry = self.get_entry(name, scope=scope)
         if not entry:
             return tool_error(f"Unknown tool: {name}")

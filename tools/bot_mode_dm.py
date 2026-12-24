@@ -40,6 +40,7 @@ the same wake shape every Bot Mode agent already knows.
 
 from __future__ import annotations
 
+from tools.no_tools import no_tools_mode
 import contextlib
 import json
 import logging
@@ -137,7 +138,7 @@ def ensure_message_agent_tool(agent: Any) -> bool:
     sees the schema. Never raises.
     """
     try:
-        if not getattr(agent, "_bot_mode_protocol", True):
+        if no_tools_mode() or not getattr(agent, "_bot_mode_protocol", True):
             return False
         tools = getattr(agent, "tools", None)
         if tools:

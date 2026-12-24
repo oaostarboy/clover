@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tools.no_tools import no_tools_mode
 import asyncio
 from datetime import datetime, timezone
 import base64
@@ -1395,7 +1396,7 @@ class CloverACPAgent(acp.Agent):
         mcp_servers: list[McpServerStdio | McpServerHttp | McpServerSse] | None,
     ) -> None:
         """Register ACP-provided MCP servers and refresh the agent tool surface."""
-        if not mcp_servers:
+        if not mcp_servers or no_tools_mode():
             return
 
         try:
@@ -1444,8 +1445,13 @@ class CloverACPAgent(acp.Agent):
             from model_tools import get_tool_definitions
             from agent.memory_manager import inject_memory_provider_tools
 
+            from acp_adapter.session import ROOM_TOOLSET, acp_room_mode
+
+            base_toolsets = getattr(state.agent, "enabled_toolsets", None) or (
+                [ROOM_TOOLSET] if acp_room_mode() else ["clover-acp"]
+            )
             enabled_toolsets = _expand_acp_enabled_toolsets(
-                getattr(state.agent, "enabled_toolsets", None) or ["clover-acp"],
+                base_toolsets,
                 mcp_server_names=names,
             )
             state.agent.enabled_toolsets = enabled_toolsets
@@ -1600,11 +1606,24 @@ class CloverACPAgent(acp.Agent):
         if self._helper_jobs:
             self._start_completion_watcher()
 
+        from acp_adapter.session import acp_room_mode
+
+        clover_meta: dict = {}
+        if self._helper_jobs:
+            clover_meta.update(helperJobs=1, stopHelper=1)
+        if no_tools_mode():
+            # Confirms to the host that this process can't act on what it reads.
+            clover_meta["noTools"] = True
+        if acp_room_mode():
+            # Confirms room mode to the host: it refuses a room charm whose
+            # agent doesn't name the one folder it is locked to.
+            clover_meta["room"] = os.getcwd()
+
         return InitializeResponse(
             protocol_version=acp.PROTOCOL_VERSION,
             agent_info=Implementation(name="clover-c1", version=CLOVER_VERSION),
             agent_capabilities=AgentCapabilities(
-                field_meta={"clover": {"helperJobs": 1, "stopHelper": 1}} if self._helper_jobs else None,
+                field_meta={"clover": clover_meta} if clover_meta else None,
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
@@ -2263,7 +2282,10 @@ class CloverACPAgent(acp.Agent):
         # Slash commands are text-only; if the client included images/resources,
         # send the whole multimodal prompt to the agent instead of treating it as
         # an ACP command.
-        if text_only_prompt and isinstance(user_content, str) and user_text.startswith("/"):
+        if (
+            text_only_prompt and isinstance(user_content, str) and user_text.startswith("/")
+            and not no_tools_mode()
+        ):
             _cmd = self._slash_name(user_text)
             if _cmd in ("update", "repair"):
                 async def _send(chunk: str) -> None:

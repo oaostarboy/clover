@@ -8,6 +8,7 @@ history.
 """
 from __future__ import annotations
 
+from tools.no_tools import no_tools_mode
 from clover_constants import get_clover_home
 
 import copy
@@ -135,6 +136,21 @@ def _register_task_cwd(task_id: str, cwd: str) -> None:
         register_task_env_overrides(task_id, {"cwd": _translate_acp_cwd(cwd)})
     except Exception:
         logger.debug("Failed to register ACP task cwd override", exc_info=True)
+
+
+ROOM_MODE_ENV = "CLOVER_ACP_ROOM"
+ROOM_TOOLSET = "clover-room"
+
+
+def acp_room_mode() -> bool:
+    """True when the host launched this ACP agent as a confined Collab room charm.
+
+    The host sets ``CLOVER_ACP_ROOM=1`` on the spawned process.  In room mode
+    the agent gets only the session's ACP-provided MCP servers (the room's
+    ``collab`` server): no built-in tools, no user MCP servers, no memory,
+    skills, persona or project context files.
+    """
+    return os.environ.get(ROOM_MODE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _expand_acp_enabled_toolsets(
@@ -653,17 +669,36 @@ class SessionManager:
             if not isinstance(cfg, dict) or cfg.get("enabled", True) is not False
         ]
 
-        kwargs = {
-            "platform": "acp",
-            "enabled_toolsets": _expand_acp_enabled_toolsets(
+        room_mode = acp_room_mode()
+        no_tools = no_tools_mode()
+        if no_tools:
+            enabled_toolsets = []
+        elif room_mode:
+            # Locked room mode: nothing but the room's own MCP tools, which
+            # _apply_session_mcp_toolsets adds once the session's servers land.
+            enabled_toolsets = [ROOM_TOOLSET]
+        else:
+            enabled_toolsets = _expand_acp_enabled_toolsets(
                 ["clover-acp"],
                 mcp_server_names=configured_mcp_servers,
-            ),
+            )
+
+        kwargs = {
+            "platform": "acp",
+            "enabled_toolsets": enabled_toolsets,
             "quiet_mode": True,
             "session_id": session_id,
             "session_db": self._get_db(),
             "model": model or default_model,
         }
+        if room_mode or no_tools:
+            kwargs.update(
+                {
+                    "skip_context_files": True,
+                    "load_soul_identity": False,
+                    "skip_memory": True,
+                }
+            )
 
         try:
             runtime = resolve_runtime_provider(requested=requested_provider or config_provider)
@@ -698,14 +733,26 @@ class SessionManager:
         try:
             from clover_cli.mcp_startup import ensure_mcp_discovery_before_agent_build
 
-            ensure_mcp_discovery_before_agent_build(
-                logger=logger,
-                thread_name="acp-mcp-discovery",
-            )
+            if not no_tools:
+                ensure_mcp_discovery_before_agent_build(
+                    logger=logger,
+                    thread_name="acp-mcp-discovery",
+                )
         except Exception:
             logger.debug("ACP: bounded MCP discovery wait failed", exc_info=True)
 
         agent = AIAgent(**kwargs)
+        if no_tools:
+            # An external agent runtime (Codex app-server, an ACP subprocess)
+            # brings its own tools, which nothing here can take away.
+            if (
+                getattr(agent, "api_mode", None) == "codex_app_server"
+                or getattr(agent, "provider", None) == "copilot-acp"
+                or str(getattr(agent, "base_url", "") or "").startswith("acp")
+            ):
+                raise RuntimeError("this model runs through an agent with its own tools")
+            agent._fallback_chain = []
+            agent._fallback_model = None
         # Codex app-server sessions are spawned lazily on the first turn. Stamp
         # the ACP workspace onto the agent so the Codex runtime starts from the
         # editor/session cwd instead of the Clover daemon's process cwd.

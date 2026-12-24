@@ -415,6 +415,12 @@ TOOLSETS = {
     # the `clover send` CLI), not by the model deciding to send on its own.
     # ==========================================================================
 
+    "clover-room": {
+        "description": "Collab room mode — no built-in tools; only the room's ACP-provided MCP server (mcp-collab)",
+        "tools": [],
+        "includes": [],
+    },
+
     "clover-acp": {
         "description": "Editor integration (VS Code, Zed, JetBrains) — coding-focused tools without messaging, audio, or clarify UI",
         "tools": [

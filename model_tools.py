@@ -31,6 +31,7 @@ import threading
 import time
 from typing import Dict, Any, List, Optional, Tuple
 
+from tools.no_tools import no_tools_mode, refusal
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS,
     check_fn_cache_scope,
@@ -344,6 +345,9 @@ def get_tool_definitions(
     Returns:
         Filtered list of OpenAI-format tool definitions.
     """
+    if no_tools_mode():
+        return []
+
     # Fast path: memoized result when the caller doesn't need stdout prints.
     # The cache key captures every argument-level input; the registry
     # generation captures registry mutations (MCP refresh, plugin load).
@@ -1288,6 +1292,9 @@ def handle_function_call(
     Returns:
         Function result as a JSON string.
     """
+    if no_tools_mode():
+        return refusal(function_name)
+
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
