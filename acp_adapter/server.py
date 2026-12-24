@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tools.no_tools import OwnToolsError, SignedOutError, error_data, no_tools_mode
+from tools.no_tools import CannotStart, OwnToolsError, error_data, no_tools_mode
 import asyncio
 from datetime import datetime, timezone
 import base64
@@ -1951,8 +1951,8 @@ class CloverACPAgent(acp.Agent):
             state = self.session_manager.create_session(cwd=cwd)
         except OwnToolsError as exc:
             raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
-        except SignedOutError as exc:
-            raise acp.RequestError(-32603, str(exc), error_data("auth")) from exc
+        except CannotStart as exc:
+            raise acp.RequestError(-32603, str(exc), error_data(exc.reason)) from exc
         # The router spreads ``_meta`` into the arguments.
         rules = (kwargs.get("clover") or {}).get("systemPrompt")
         if no_tools_mode() and isinstance(rules, str):
@@ -3674,8 +3674,8 @@ class CloverACPAgent(acp.Agent):
                 )
             except OwnToolsError as exc:
                 raise acp.RequestError(-32602, str(exc), {"errorKind": "own_tools"}) from exc
-            except SignedOutError as exc:
-                raise acp.RequestError(-32603, str(exc), error_data("auth")) from exc
+            except CannotStart as exc:
+                raise acp.RequestError(-32603, str(exc), error_data(exc.reason)) from exc
             if no_tools_mode():
                 state.agent.ephemeral_system_prompt = rules
             self._apply_session_mcp_toolsets(state, reason="model switch")

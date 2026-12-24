@@ -242,21 +242,49 @@ def test_any_external_process_provider_is_refused(patched):  # noqa: F811
         SessionManager(db=None).create_session(cwd="/tmp/p")
 
 
+def _unusable():
+    from clover_cli.auth import CODEX_RATE_LIMITED_CODE, AuthError
+
+    return [
+        (AuthError("no login", code="missing_credentials"), "authentication_failed"),
+        (AuthError("quota", code=CODEX_RATE_LIMITED_CODE), "rate_limit"),
+        (AuthError("Unknown provider 'opnai'", code="invalid_provider"), "failed"),
+        (ValueError("provider 'openai' is disabled in config"), "failed"),
+    ]
+
+
 @pytest.mark.asyncio
-async def test_a_provider_that_is_signed_out_is_not_swapped_for_another(patched):  # noqa: F811
+@pytest.mark.parametrize("problem, kind", _unusable())
+async def test_a_provider_that_cannot_be_used_is_not_swapped_for_another(patched, problem, kind):  # noqa: F811
     import acp
     from acp_adapter.server import CloverACPAgent
 
-    def signed_out(requested=None):
-        raise RuntimeError("no login")
+    def unusable(requested=None):
+        raise problem
 
-    patched.setattr("clover_cli.runtime_provider.resolve_runtime_provider", signed_out)
+    patched.setattr("clover_cli.runtime_provider.resolve_runtime_provider", unusable)
     patched.delenv("CLOVER_ACP_NO_TOOLS", raising=False)
     SessionManager(db=None).create_session(cwd="/tmp/p")
     patched.setenv("CLOVER_ACP_NO_TOOLS", "1")
     with pytest.raises(acp.RequestError) as error:
         await CloverACPAgent(session_manager=SessionManager()).new_session(cwd="/tmp/p")
-    assert error.value.data == {"errorKind": "authentication_failed"}
+    assert error.value.data == {"errorKind": kind}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_cannot_be_built_says_failed(patched):  # noqa: F811
+    """The host tries an error without a kind again with tools, as it may come from an older engine."""
+    import acp
+    from acp_adapter.server import CloverACPAgent
+
+    def broken(**kw):
+        raise RuntimeError("no client")
+
+    patched.setattr("run_agent.AIAgent", broken)
+    patched.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    with pytest.raises(acp.RequestError) as error:
+        await CloverACPAgent(session_manager=SessionManager()).new_session(cwd="/tmp/p")
+    assert error.value.data == {"errorKind": "failed"}
 
 
 def test_nothing_is_printed_or_traced(patched, tmp_path):  # noqa: F811

@@ -8,7 +8,7 @@ history.
 """
 from __future__ import annotations
 
-from tools.no_tools import OwnToolsError, SignedOutError, no_tools_mode
+from tools.no_tools import CannotStart, OwnToolsError, no_tools_mode, provider_problem
 from clover_constants import get_clover_home
 
 import copy
@@ -716,7 +716,7 @@ class SessionManager:
             )
         except Exception as exc:
             if no_tools:
-                raise SignedOutError("this model's provider is signed out") from exc
+                raise provider_problem(exc) from exc
             logger.debug("ACP session falling back to default provider resolution", exc_info=True)
 
         _register_task_cwd(session_id, cwd)
@@ -745,7 +745,12 @@ class SessionManager:
         except Exception:
             logger.debug("ACP: bounded MCP discovery wait failed", exc_info=True)
 
-        agent = AIAgent(**kwargs)
+        try:
+            agent = AIAgent(**kwargs)
+        except Exception as exc:
+            if no_tools:
+                raise CannotStart("the agent couldn't start on this model") from exc
+            raise
         if no_tools:
             # An external agent runtime (Codex app-server, an ACP subprocess)
             # brings its own tools, which nothing here can take away.

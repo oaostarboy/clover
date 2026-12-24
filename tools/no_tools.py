@@ -31,8 +31,26 @@ class OwnToolsError(RuntimeError):
     """The model runs through an agent that brings tools of its own."""
 
 
-class SignedOutError(RuntimeError):
-    """The configured provider has no login; another one's must not be used."""
+class CannotStart(RuntimeError):
+    """The session can't run on its own provider, and another one must not be used.
+
+    ``reason`` is a key of ``_ERROR_KINDS``, or None.
+    """
+
+    def __init__(self, message: str, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def provider_problem(error: Exception) -> CannotStart:
+    """Why the configured provider can't be used: signed out only when a sign-in helps."""
+    from clover_cli.auth import AuthError, is_rate_limited_auth_error
+
+    if is_rate_limited_auth_error(error):
+        return CannotStart("this model's provider is at its limit", "rate_limit")
+    if isinstance(error, AuthError) and error.code != "invalid_provider":
+        return CannotStart("this model's provider is signed out", "auth")
+    return CannotStart("this model's provider can't be used")
 
 
 class PictureNotSeen(RuntimeError):
@@ -75,10 +93,13 @@ def withhold(record: logging.LogRecord) -> None:
     record.exc_info = record.exc_text = record.stack_info = None
 
 
-def picture_refused(classified_reason: str, rejected: bool, error: BaseException) -> bool:
-    """Whether this failed request means the model did not see the pictures as sent.
+def picture_refused(classified_reason: str, rejected: bool, error: BaseException) -> str | None:
+    """Why the model did not see the pictures as sent, or None when that isn't what failed.
 
+    ``no_images`` is for a model that takes none: the user is told to pick another.
     For no-tools mode: a normal chat then retries without them, or with smaller
     ones. Windwaker clicks on the answer, so here the turn has to fail.
     """
-    return rejected or isinstance(error, PictureNotSeen) or classified_reason in {"image_too_large", "image_corrupt"}
+    if classified_reason in {"image_too_large", "image_corrupt"}:
+        return classified_reason
+    return "no_images" if rejected or isinstance(error, PictureNotSeen) else None

@@ -7,13 +7,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.run_agent.test_69078_image_corrupt_recovery import _FakeApiError, _make_agent, _mock_response
+from tools.no_tools import error_data
 
 PICTURE = "data:image/png;base64,iVBORw0KGgo="
 PROMPT = [{"type": "image_url", "image_url": {"url": PICTURE}}, {"type": "text", "text": "PRIVATEWORDS"}]
 REJECTIONS = [
-    (400, "Only 'text' content type is supported."),
-    (400, "Invalid PNG image."),
-    (400, "messages.0.content.0.image.source.base64: image exceeds 5 MB maximum"),
+    (400, "Only 'text' content type is supported.", "no_images"),
+    (400, "Invalid PNG image.", "image_corrupt"),
+    (400, "messages.0.content.0.image.source.base64: image exceeds 5 MB maximum", "image_too_large"),
 ]
 
 
@@ -45,17 +46,19 @@ def _run(error, *, vision=lambda: True, prompt=PROMPT):
         return agent.run_conversation(prompt), calls
 
 
-@pytest.mark.parametrize("status, words", REJECTIONS)
-def test_a_rejected_picture_fails_after_exactly_one_request(monkeypatch, status, words):
+@pytest.mark.parametrize("status, words, reason", REJECTIONS)
+def test_a_rejected_picture_fails_after_exactly_one_request(monkeypatch, status, words, reason):
     monkeypatch.setenv("CLOVER_ACP_NO_TOOLS", "1")
     result, calls = _run(_FakeApiError(status, words))
     assert len(calls) == 1
-    assert result["failed"] is True and result["failure_reason"] == "no_images"
+    assert result["failed"] is True and result["failure_reason"] == reason
+    # Only a model that takes no pictures at all is told apart: another one would not help with the rest.
+    assert error_data(reason) == {"errorKind": "no_images" if reason == "no_images" else "failed"}
     assert "CLICK" not in result["final_response"]
 
 
-@pytest.mark.parametrize("status, words", REJECTIONS)
-def test_a_normal_chat_still_recovers(monkeypatch, status, words):
+@pytest.mark.parametrize("status, words, reason", REJECTIONS)
+def test_a_normal_chat_still_recovers(monkeypatch, status, words, reason):
     monkeypatch.delenv("CLOVER_ACP_NO_TOOLS", raising=False)
     result, calls = _run(_FakeApiError(status, words))
     assert len(calls) == 2 and result["final_response"] == "CLICK 1"
