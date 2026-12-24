@@ -12,7 +12,9 @@ Desktop can render native gauge/list/moment/picker cards from typed fields.
 
 from __future__ import annotations
 
+import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
@@ -430,6 +432,21 @@ def build_goal_data(mgr: Any) -> dict[str, Any]:
         "pausedReason": getattr(s, "paused_reason", None),
         "subgoals": list(getattr(s, "subgoals", None) or []),
     }
+
+
+def goal_on_hold_text(state: Any) -> str:
+    """What the app says about a waiting goal; nothing wakes it up there."""
+    if state.waiting_until:
+        minutes = max(1, math.ceil((state.waiting_until - time.time()) / 60))
+        until = f"for about {minutes} min"
+    else:
+        until = "until a background task ends"
+    reason = f": {state.waiting_reason}" if state.waiting_reason else "."
+    return (
+        f"⏳ Goal on hold {until}{reason}\n"
+        "It does not start again by itself. Write a message after that, "
+        "or send /goal resume to go on now."
+    )
 
 
 def build_goal_notice_card(mgr: Any, title: str, text: str) -> dict[str, Any]:

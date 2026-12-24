@@ -73,6 +73,7 @@ from acp_adapter.command_cards import (
     build_status_card,
     build_undo_card,
     extract_pending_write_items,
+    goal_on_hold_text,
     make_command_update,
 )
 from acp_adapter.extra_commands import EXTRA_COMMAND_HANDLERS
@@ -803,6 +804,8 @@ class CloverACPAgent(acp.Agent):
         self._bg_lock = threading.Lock()
         # Sessions with an active /goal loop (avoids DB lookups on normal turns).
         self._goal_sessions: set[str] = set()
+        # The wait (its start time) each session's user was already told about.
+        self._goal_waits_told: dict[str, float] = {}
         # Turns started per session: tells a turn whether a newer one began.
         self._turns_started: dict[str, int] = {}
 
@@ -2639,6 +2642,12 @@ class CloverACPAgent(acp.Agent):
                     # Done, parked or out of turns: say so, or the goal just
                     # goes quiet. Not after a pause, clear or Stop meanwhile.
                     notice = decision.get("message")
+                    waiting_since = None
+                    if decision.get("verdict") in {"wait", "waiting"}:
+                        # Each message during the wait ends here: say it once.
+                        waiting_since = goal_mgr.state.waiting_since
+                        told = self._goal_waits_told.get(session_id) == waiting_since
+                        notice = "" if told else goal_on_hold_text(goal_mgr.state)
                     if (
                         conn
                         and notice
@@ -2648,6 +2657,8 @@ class CloverACPAgent(acp.Agent):
                         status = decision.get("status")
                         title = {"done": "Goal done", "paused": "Goal paused"}.get(status, "Goal on hold")
                         await self._send_goal_notice(goal_mgr, title, notice)
+                        if waiting_since is not None:
+                            self._goal_waits_told[session_id] = waiting_since
                 # Parked or superseded goals stay; paused and done ones go.
                 if not GoalManager(session_id).is_active():
                     self._goal_sessions.discard(session_id)

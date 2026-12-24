@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from types import SimpleNamespace
 
@@ -619,7 +620,7 @@ async def test_app_is_told_that_the_turns_are_used_up(chat, monkeypatch):
 async def test_app_is_told_that_the_goal_is_parked(chat):
     chat.agent.during[1] = lambda: chat.goal.wait_for_seconds(600, reason="the build")
     await chat.send("/goal ship it")
-    assert chat.conn.text().count("Goal parked") == 1
+    assert chat.conn.text().count("Goal on hold") == 1
     assert chat.goal.is_active()
 
 
@@ -742,3 +743,61 @@ async def test_no_card_while_the_goal_goes_on_or_after_a_pause(app, judge):
     await app.send("/goal ship it")
     assert len(app.agent.runs) == 2
     assert await notices(app) == []
+
+
+# -- On hold: nothing wakes the goal up in the app (G2) ----------------------
+
+
+@pytest.mark.asyncio
+async def test_on_hold_says_how_to_go_on(app):
+    app.agent.during[1] = lambda: app.goal.wait_for_seconds(600, reason="the build")
+    await app.send("/goal ship it")
+    (text,) = await notices(app)
+    assert "about 10 min" in text
+    assert "does not start again by itself" in text
+    assert "Write a message after that" in text
+    assert "/goal resume" in text
+    assert "parked" not in text
+
+
+@pytest.mark.asyncio
+async def test_on_hold_for_a_process_says_what_it_waits_for(app):
+    app.agent.during[1] = lambda: app.goal.wait_on(os.getpid(), reason="the tests")
+    await app.send("/goal ship it")
+    (text,) = await notices(app)
+    assert "until a background task ends" in text
+    assert "the tests" in text
+    assert str(os.getpid()) not in text
+
+
+@pytest.mark.asyncio
+async def test_on_hold_is_said_once_not_after_every_message(app):
+    app.agent.during[1] = lambda: app.goal.wait_for_seconds(600, reason="the build")
+    await app.send("/goal ship it")
+    await app.send("how is it going?")
+    await app.send("and now?")
+    assert len(await notices(app)) == 1
+    # A new wait is news again.
+    app.goal.wait_for_seconds(1200, reason="the deploy")
+    await app.send("hello")
+    shown = await notices(app)
+    assert len(shown) == 2
+    assert "the deploy" in shown[1]
+
+
+@pytest.mark.asyncio
+async def test_both_ways_to_go_on_after_a_hold_work(app, judge):
+    app.agent.during[1] = lambda: app.goal.wait_for_seconds(600, reason="the build")
+    await app.send("/goal ship it")
+    assert judge.calls == []
+    judge.answers[1] = "done"
+    await app.send("/goal resume")
+    assert app.goal.state.status == "done"
+
+    app.agent.during[3] = lambda: app.goal.wait_for_seconds(1, reason="a moment")
+    await app.send("/goal ship more")
+    await asyncio.sleep(1.1)
+    judge.answers[2] = "done"
+    await app.send("go on")
+    assert app.goal.state.status == "done"
+    assert (await notices(app))[-1] == "✓ Goal achieved: judge 2"
