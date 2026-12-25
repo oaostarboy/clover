@@ -462,6 +462,21 @@ async def test_a_stopped_request_is_background_for_the_next_message(chat, tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new", ["go on", "do it now"])
+async def test_a_stopped_request_can_run_when_the_next_message_asks_for_it(chat, tmp_path, new):
+    """The AI is told what was stopped, and nothing of the Stop holds the command back."""
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    done = tmp_path / "done"
+    chat.model.command = f"touch '{done}'"
+    before = len(chat.model.asked)
+    response = await chat.send(new)
+    assert_cancelled_then(chat.model.asked[before], new)
+    assert chat.times_told("paint the shed") == 1
+    assert done.exists()
+    assert response.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
 async def test_stop_before_any_reply_marks_the_request_as_stopped(chat):
     """The history then ends with the request, and joins it to the next message."""
     await chat.stop_while_the_model_thinks("paint the shed")
