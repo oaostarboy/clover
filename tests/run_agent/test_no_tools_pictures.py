@@ -92,3 +92,14 @@ def test_a_providers_words_are_not_logged(monkeypatch, caplog, capsys):
     with caplog.at_level(logging.DEBUG):
         _run(_FakeApiError(400, "Unknown parameter near PRIVATEWORDS"), prompt="hi")
     assert "PRIVATEWORDS" in caplog.text
+
+
+@pytest.mark.parametrize("status, words, kind", [
+    (401, "OAuth token has expired.", "authentication_failed"),
+    (400, "Unknown parameter", "failed"),
+])
+def test_a_refused_request_says_why(monkeypatch, status, words, kind):
+    monkeypatch.setenv("CLOVER_ACP_NO_TOOLS", "1")
+    result, _ = _run(_FakeApiError(status, words), prompt="hi")
+    assert result["failed"] is True
+    assert error_data(result.get("failure_reason")) == {"errorKind": kind}

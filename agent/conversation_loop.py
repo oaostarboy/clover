@@ -6523,6 +6523,8 @@ def run_conversation(
                             base_url=_base,
                             model=_model,
                         )
+                    from tools.no_tools import no_tools_mode
+
                     return {
                         "final_response": _nonretryable_summary,
                         "messages": messages,
@@ -6530,6 +6532,8 @@ def run_conversation(
                         "completed": False,
                         "failed": True,
                         "error": _nonretryable_summary,
+                        # The host tells "signed out" from "failed" by this alone: it gets no text.
+                        **({"failure_reason": classified.reason.value} if no_tools_mode() else {}),
                     }
 
                 if retry_count >= max_retries:
