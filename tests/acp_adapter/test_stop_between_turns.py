@@ -31,6 +31,7 @@ class Model:
 
     def __init__(self):
         self.asked = []
+        self.conversation = []  # all messages of the latest request
         self.during = lambda: None
         self.command = None  # the next answer runs this in the terminal tool
         model = self
@@ -47,6 +48,7 @@ class Model:
                 if "messages" not in body:
                     return self.send_error(404)
                 model.asked.append(body["messages"][-1]["content"])
+                model.conversation = body["messages"]
                 model.during()
                 text = f"answer {len(model.asked)}"
                 message, finish = {"role": "assistant", "content": text}, "stop"
@@ -163,19 +165,66 @@ class Chat:
 
         agent.run_conversation = once
 
+    async def stop_during_a_command(self, folder, text):
+        self.manager.toolsets = ["terminal"]
+        self.state = self.manager.create_session(cwd=str(folder))
+        self.id = self.state.session_id
+        started = folder / "started"
+        self.model.command = f"touch '{started}'; sleep 45"
+        turn = asyncio.create_task(self.send(text))
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert not turn.done() and time.monotonic() < deadline, self.conn.shown
+            await asyncio.sleep(0.05)
+        await self.server.cancel(self.id)
+        return await turn
+
+    async def stop_while_the_model_thinks(self, text):
+        loop = asyncio.get_running_loop()
+        release = threading.Event()
+
+        def stop_then_hang():
+            self.stop_from_thread(loop)
+            release.wait(30)
+
+        self.model.during = stop_then_hang
+        try:
+            return await self.send(text)
+        finally:
+            release.set()
+            self.model.during = lambda: None
+
     async def hello_is_answered(self, *, with_stopped=None):
-        """``with_stopped``: a stopped message comes along, as after any Stop."""
+        """``with_stopped``: this stopped message comes along, as cancelled."""
         before = len(self.model.asked)
         response = await self.send("hello")
         (asked,) = self.model.asked[before:]
         if with_stopped is None:
             assert asked == "hello"
         else:
-            assert asked.startswith(with_stopped)
-            assert asked.endswith("hello")
+            assert_cancelled_then(asked, "hello")
+            assert self.times_told(with_stopped) == 1
         # Text after a tool call starts with a paragraph break.
         assert f"answer {before + 1}" in [text.strip() for text in self.conn.shown]
         assert response.stop_reason == "end_turn"
+
+
+    def times_told(self, text):
+        """How often the model sees *text* from the user, history included."""
+        said = [m["content"] for m in self.model.conversation if m["role"] == "user"]
+        return sum(str(content).count(text) for content in said)
+
+
+def assert_cancelled_then(asked, new):
+    """The stopped request is marked as cancelled; *new* is the one to answer."""
+    note, _, message = asked.rpartition("\n\n")
+    assert message == new
+    note = note.lower()
+    assert "stopped" in note and "cancelled" in note
+    assert "do not" in note and "unless" in note
+    assert "commands" in note and "subagents" in note
+    assert note.splitlines()[-1].endswith("answer the new message below.]")
+    assert "correction/guidance" not in note
 
 
 def is_card(update, _text):
@@ -393,23 +442,90 @@ async def test_a_steer_at_the_very_end_of_a_turn_is_kept(chat):
 
 @pytest.mark.asyncio
 async def test_stop_while_a_command_runs(chat, tmp_path):
-    chat.manager.toolsets = ["terminal"]
-    chat.state = chat.manager.create_session(cwd=str(tmp_path))
-    chat.id = chat.state.session_id
-    started = tmp_path / "started"
-    chat.model.command = f"touch '{started}'; sleep 45"
-    turn = asyncio.create_task(chat.send("work"))
-    deadline = time.monotonic() + 30
-    while not started.exists():
-        assert not turn.done() and time.monotonic() < deadline, chat.conn.shown
-        await asyncio.sleep(0.05)
-    stopped_at = time.monotonic()
-    await chat.server.cancel(chat.id)
-    response = await turn
+    started = time.monotonic()
+    response = await chat.stop_during_a_command(tmp_path, "paint the shed")
     assert response.stop_reason == "cancelled"
-    assert time.monotonic() - stopped_at < 20
+    assert time.monotonic() - started < 40
     assert not chat.state.is_running
-    await chat.hello_is_answered(with_stopped="work")
+    await chat.hello_is_answered(with_stopped="paint the shed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new, asked_for", [("hello", "hello"), ("/steer use blue", "use blue")])
+async def test_a_stopped_request_is_background_for_the_next_message(chat, tmp_path, new, asked_for):
+    """It is in the history already: say that it was stopped, do not ask it again."""
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send(new)
+    assert_cancelled_then(chat.model.asked[-1], asked_for)
+    assert "paint the shed" not in chat.model.asked[-1]
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_before_any_reply_marks_the_request_as_stopped(chat):
+    """The history then ends with the request, and joins it to the next message."""
+    await chat.stop_while_the_model_thinks("paint the shed")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+async def test_two_stops_in_a_row_do_not_pile_up(chat, tmp_path):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.stop_while_the_model_thinks("mow the lawn")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+    assert chat.times_told("mow the lawn") == 1
+
+
+@pytest.mark.asyncio
+async def test_two_stops_before_any_reply_do_not_pile_up(chat):
+    """The history joins both requests to one message; the second is found in it."""
+    await chat.stop_while_the_model_thinks("paint the shed")
+    await chat.stop_while_the_model_thinks("mow the lawn")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+    assert chat.times_told("mow the lawn") == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_after_a_correction_in_the_turn_does_not_repeat_the_request(chat):
+    """The correction is the last user message then, not the request itself."""
+    loop = asyncio.get_running_loop()
+
+    def correct():
+        chat.model.during = lambda: chat.stop_from_thread(loop)
+        asyncio.run_coroutine_threadsafe(chat.send("in blue"), loop).result(10)
+
+    chat.model.during = correct
+    response = await chat.send("paint the shed")
+    assert response.stop_reason == "cancelled"
+    chat.model.during = lambda: None
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("in blue") == 1
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["hello", "/steer use blue"])
+async def test_a_stop_is_told_once(chat, tmp_path, first):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send(first)
+    assert chat.state.interrupted_prompt_text == ""
+    await chat.send("and now?")
+    assert chat.model.asked[-1] == "and now?"
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_stop_is_not_told_to_leave_it(chat, tmp_path):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send("/retry")
+    assert chat.model.asked[-1] == "paint the shed"
+    assert chat.times_told("paint the shed") == 1
 
 
 @pytest.mark.asyncio
