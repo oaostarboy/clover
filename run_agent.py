@@ -7228,6 +7228,10 @@ class AIAgent:
     def _preprocess_anthropic_content(self, content: Any, role: str) -> Any:
         if not self._content_has_image_parts(content):
             return content
+        from tools.no_tools import PictureNotSeen, no_tools_mode
+
+        if no_tools_mode():
+            raise PictureNotSeen("this model cannot see pictures")
 
         text_parts: List[str] = []
         image_notes: List[str] = []
@@ -8420,6 +8424,16 @@ class AIAgent:
         segment in emission order so safe subsets still run concurrently
         while side-effect ordering is preserved.
         """
+        from tools.no_tools import no_tools_mode, refusal
+
+        if no_tools_mode():
+            # Second barrier: nothing was offered, so nothing runs, whatever the model asks for.
+            from agent.tool_dispatch_helpers import make_tool_result_message
+
+            for call in assistant_message.tool_calls:
+                name = call.function.name
+                messages.append(make_tool_result_message(name, refusal(name), call.id))
+            return
         tool_calls = assistant_message.tool_calls
 
         # Allow _vprint during tool execution even with stream consumers

@@ -8,6 +8,7 @@ history.
 """
 from __future__ import annotations
 
+from tools.no_tools import CannotStart, OwnToolsError, no_tools_mode, provider_problem
 from clover_constants import get_clover_home
 
 import copy
@@ -137,6 +138,21 @@ def _register_task_cwd(task_id: str, cwd: str) -> None:
         logger.debug("Failed to register ACP task cwd override", exc_info=True)
 
 
+ROOM_MODE_ENV = "CLOVER_ACP_ROOM"
+ROOM_TOOLSET = "clover-room"
+
+
+def acp_room_mode() -> bool:
+    """True when the host launched this ACP agent as a confined Collab room charm.
+
+    The host sets ``CLOVER_ACP_ROOM=1`` on the spawned process.  In room mode
+    the agent gets only the session's ACP-provided MCP servers (the room's
+    ``collab`` server): no built-in tools, no user MCP servers, no memory,
+    skills, persona or project context files.
+    """
+    return os.environ.get(ROOM_MODE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _expand_acp_enabled_toolsets(
     toolsets: List[str] | None = None,
     mcp_server_names: List[str] | None = None,
@@ -176,11 +192,18 @@ class SessionState:
     model: str = ""
     history: List[Dict[str, Any]] = field(default_factory=list)
     cancel_event: Any = None  # threading.Event
+    # Stops so far. Unlike cancel_event it is never reset, so a command can see
+    # a Stop that came in before its follow-up turn, also next to a running one.
+    stops: int = 0
     is_running: bool = False
     queued_prompts: List[str] = field(default_factory=list)
     runtime_lock: Any = field(default_factory=Lock)
     current_prompt_text: str = ""
     interrupted_prompt_text: str = ""
+    # Prompt a command expanded into -> what the user typed (/undo reports the
+    # latter). In memory only: after a restart /undo reports the prompt.
+    typed_commands: Dict[str, str] = field(default_factory=dict)
+    busy_mode: str = "steer"
 
 
 class SessionManager:
@@ -201,9 +224,15 @@ class SessionManager:
                            SessionDB (``~/.clover/state.db``) is lazily created.
         """
         self._sessions: Dict[str, SessionState] = {}
+        self._restore_errors: Dict[str, str] = {}
         self._lock = Lock()
         self._agent_factory = agent_factory
         self._db_instance = db  # None → lazy-init on first use
+
+    def get_restore_error(self, session_id: str) -> Optional[str]:
+        """Return the last agent-startup error recorded for ``session_id``."""
+        with self._lock:
+            return self._restore_errors.get(session_id)
 
     # ---- public API ---------------------------------------------------------
 
@@ -289,6 +318,9 @@ class SessionManager:
         if db is not None:
             try:
                 for row in db.list_sessions_rich(source="acp", limit=1000):
+                    row_source = row.get("source")
+                    if row_source is not None and row_source != "acp":
+                        continue
                     persisted_rows[str(row["id"])] = dict(row)
             except Exception:
                 logger.debug("Failed to load ACP sessions from DB", exc_info=True)
@@ -411,6 +443,8 @@ class SessionManager:
         """
         if self._db_instance is not None:
             return self._db_instance
+        if no_tools_mode():
+            return None
         try:
             from clover_state import SessionDB
             clover_home = get_clover_home()
@@ -559,6 +593,9 @@ class SessionManager:
             logger.warning("Failed to load messages for ACP session %s", session_id, exc_info=True)
             history = []
 
+        with self._lock:
+            self._restore_errors.pop(session_id, None)
+
         try:
             agent = self._make_agent(
                 session_id=session_id,
@@ -568,8 +605,10 @@ class SessionManager:
                 base_url=restored_base_url,
                 api_mode=restored_api_mode,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning("Failed to recreate agent for ACP session %s", session_id, exc_info=True)
+            with self._lock:
+                self._restore_errors[session_id] = str(exc)
             return None
 
         state = SessionState(
@@ -632,17 +671,36 @@ class SessionManager:
             if not isinstance(cfg, dict) or cfg.get("enabled", True) is not False
         ]
 
-        kwargs = {
-            "platform": "acp",
-            "enabled_toolsets": _expand_acp_enabled_toolsets(
+        room_mode = acp_room_mode()
+        no_tools = no_tools_mode()
+        if no_tools:
+            enabled_toolsets = []
+        elif room_mode:
+            # Locked room mode: nothing but the room's own MCP tools, which
+            # _apply_session_mcp_toolsets adds once the session's servers land.
+            enabled_toolsets = [ROOM_TOOLSET]
+        else:
+            enabled_toolsets = _expand_acp_enabled_toolsets(
                 ["clover-acp"],
                 mcp_server_names=configured_mcp_servers,
-            ),
+            )
+
+        kwargs = {
+            "platform": "acp",
+            "enabled_toolsets": enabled_toolsets,
             "quiet_mode": True,
             "session_id": session_id,
             "session_db": self._get_db(),
             "model": model or default_model,
         }
+        if room_mode or no_tools:
+            kwargs.update(
+                {
+                    "skip_context_files": True,
+                    "load_soul_identity": False,
+                    "skip_memory": True,
+                }
+            )
 
         try:
             runtime = resolve_runtime_provider(requested=requested_provider or config_provider)
@@ -656,7 +714,9 @@ class SessionManager:
                     "args": list(runtime.get("args") or []),
                 }
             )
-        except Exception:
+        except Exception as exc:
+            if no_tools:
+                raise provider_problem(exc) from exc
             logger.debug("ACP session falling back to default provider resolution", exc_info=True)
 
         _register_task_cwd(session_id, cwd)
@@ -677,19 +737,42 @@ class SessionManager:
         try:
             from clover_cli.mcp_startup import ensure_mcp_discovery_before_agent_build
 
-            ensure_mcp_discovery_before_agent_build(
-                logger=logger,
-                thread_name="acp-mcp-discovery",
-            )
+            if not no_tools:
+                ensure_mcp_discovery_before_agent_build(
+                    logger=logger,
+                    thread_name="acp-mcp-discovery",
+                )
         except Exception:
             logger.debug("ACP: bounded MCP discovery wait failed", exc_info=True)
 
-        agent = AIAgent(**kwargs)
+        try:
+            agent = AIAgent(**kwargs)
+        except Exception as exc:
+            if no_tools:
+                raise CannotStart("the agent couldn't start on this model") from exc
+            raise
+        if no_tools:
+            # An external agent runtime (Codex app-server, an ACP subprocess)
+            # brings its own tools, which nothing here can take away.
+            from clover_cli.auth_external_process import is_external_process_provider
+
+            if (
+                getattr(agent, "api_mode", None) == "codex_app_server"
+                or is_external_process_provider(getattr(agent, "provider", None) or "")
+                or str(getattr(agent, "base_url", "") or "").startswith("acp")
+            ):
+                raise OwnToolsError("this model runs through an agent with its own tools")
+            # The agent opens the session store by itself when it is given none.
+            agent._persist_disabled = True
+            agent._fallback_chain = []
+            agent._fallback_model = None
+            # Its diagnostics can quote what was sent, and stderr may be kept.
+            agent.suppress_status_output = True
         # Codex app-server sessions are spawned lazily on the first turn. Stamp
         # the ACP workspace onto the agent so the Codex runtime starts from the
         # editor/session cwd instead of the Clover daemon's process cwd.
         agent.session_cwd = cwd
         # ACP stdio transport requires stdout to remain protocol-only JSON-RPC.
         # Route any incidental human-readable agent output to stderr instead.
-        agent._print_fn = _acp_stderr_print
+        agent._print_fn = (lambda *args, **kwargs: None) if no_tools else _acp_stderr_print
         return agent

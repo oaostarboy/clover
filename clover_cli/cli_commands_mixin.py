@@ -155,7 +155,14 @@ class CLICommandsMixin:
             safe=not restore_all and not file_path,
         )
         if result["success"]:
-            if file_path:
+            from tools.checkpoint_manager import nothing_restored
+
+            unchanged = nothing_restored(result)
+            if unchanged and file_path:
+                print(f"  ⚠️ {file_path} was not restored:")
+            elif unchanged:
+                print(f"  ⚠️ No files were restored from checkpoint {result['restored_to']}.")
+            elif file_path:
                 print(f"  ✅ Restored {file_path} from checkpoint {result['restored_to']}: {result['reason']}")
             else:
                 print(f"  ✅ Restored to checkpoint {result['restored_to']}: {result['reason']}")
@@ -170,11 +177,23 @@ class CLICommandsMixin:
                 shown = ", ".join(oversize[:5])
                 more = f" (+{len(oversize) - 5} more)" if len(oversize) > 5 else ""
                 print(f"  ↷ Kept (too large for checkpoints, no stored copy to revert to): {shown}{more}")
+            unbacked = result.get("skipped_unbacked") or []
+            if unbacked:
+                shown = ", ".join(unbacked[:5])
+                more = f" (+{len(unbacked) - 5} more)" if len(unbacked) > 5 else ""
+                print(f"  ↷ Kept (not in the safety backup): {shown}{more}")
             failed = result.get("failed_deletes") or []
             if failed:
                 shown = ", ".join(failed[:5])
                 more = f" (+{len(failed) - 5} more)" if len(failed) > 5 else ""
                 print(f"  ⚠️ Could not remove (left in place): {shown}{more}")
+            nested = result.get("not_restorable") or []
+            if nested:
+                shown = ", ".join(nested[:5])
+                more = f" (+{len(nested) - 5} more)" if len(nested) > 5 else ""
+                print(f"  ⚠️ Not restorable (nested git repos, checkpoints do not store them): {shown}{more}")
+            if unchanged:
+                return
             print("  A pre-rollback snapshot was saved automatically.")
 
             # Also undo the last conversation turn so the agent's context

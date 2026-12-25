@@ -19,6 +19,24 @@ import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
 import type { SlashCommand } from '../types.js'
 
+/** One line per list of files the gateway left alone, so nothing kept reads as restored. */
+const rollbackNotes = (r: RollbackRestoreResponse) =>
+  (
+    [
+      ['kept your edits', r.skipped_user_edits],
+      ['kept (too large for checkpoints)', r.skipped_oversize],
+      ['kept (not in the safety backup)', r.skipped_unbacked],
+      ['could not remove', r.failed_deletes],
+      ['not restorable (nested git repos, checkpoints do not store them)', r.not_restorable]
+    ] as const
+  )
+    .filter(([, files]) => files?.length)
+    .map(([label, files = []]) => {
+      const more = files.length > 5 ? ` (+${files.length - 5} more)` : ''
+
+      return `${label}: ${files.slice(0, 5).join(', ')}${more}`
+    })
+
 interface SkillInfo {
   category?: string
   description?: string
@@ -278,7 +296,14 @@ export const opsCommands: SlashCommand[] = [
 
             const target = filePath || 'workspace'
             const detail = r.reason || r.message || r.restored_to || 'restored'
-            ctx.transcript.sys(`rollback restored ${target}: ${detail}`)
+
+            // An empty list means that every file was kept, so nothing was restored.
+            const headline =
+              r.restored_files?.length === 0
+                ? `rollback did not restore ${target}`
+                : `rollback restored ${target}: ${detail}`
+
+            ctx.transcript.sys([headline, ...rollbackNotes(r)].join('\n'))
 
             if ((r.history_removed ?? 0) > 0) {
               ctx.transcript.setHistoryItems(prev => ctx.transcript.trimLastExchange(prev))

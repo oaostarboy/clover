@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from typing import Any, Callable, Deque, Dict, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 import acp
 from acp.schema import AgentPlanUpdate, PlanEntry, ToolCallProgress
@@ -238,7 +238,7 @@ def build_helper_meta(
     """
     if event_type == "subagent.start":
         kind = "start"
-    elif event_type in _HELPER_STEP_EVENTS:
+    elif event_type in _HELPER_STEP_EVENTS or event_type == "subagent.todo":
         kind = "step"
     elif event_type == "subagent.complete":
         status = str(kwargs.get("status") or "").lower()
@@ -272,7 +272,39 @@ def build_helper_meta(
         meta["text"] = str(preview)[:300]
     if name:
         meta["toolName"] = str(name)
+    steps = _clean_steps(kwargs.get("steps"))
+    if steps:
+        meta["steps"] = steps
+    todos = _clean_todos(kwargs.get("todos"))
+    if todos is not None:
+        meta["todos"] = todos
     return meta
+
+
+def _clean_steps(raw: Any) -> List[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(s).strip()[:80] for s in raw if isinstance(s, str) and s.strip()][:12]
+
+
+def _clean_todos(raw: Any) -> Optional[List[Dict[str, str]]]:
+    """``[{content, status}]`` for the host's helper plan; None when absent."""
+    if not isinstance(raw, (list, tuple)):
+        return None
+    out: List[Dict[str, str]] = []
+    for t in raw:
+        if not isinstance(t, dict):
+            continue
+        content = str(t.get("content") or "").strip()
+        if not content:
+            continue
+        status = str(t.get("status") or "").strip().lower()
+        if status == "canceled":
+            status = "cancelled"
+        if status not in ("pending", "in_progress", "completed", "cancelled"):
+            status = "pending"
+        out.append({"content": content[:80], "status": status})
+    return out[:12] or None
 
 
 # ------------------------------------------------------------------

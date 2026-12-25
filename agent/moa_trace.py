@@ -41,6 +41,10 @@ def _traces_enabled_and_dir() -> Optional[Path]:
     a cache-MISS MoA turn, i.e. once per user turn, not per tool iteration).
     ``moa.trace_dir`` overrides the default ``<clover_home>/moa-traces/``.
     """
+    from tools.no_tools import no_tools_mode
+
+    if no_tools_mode():
+        return None
     try:
         from clover_cli.config import load_config
 

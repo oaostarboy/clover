@@ -4155,11 +4155,16 @@ class GatewaySlashCommandsMixin:
 
         result = mgr.restore(cwd, target_hash, safe=not restore_all)
         if result["success"]:
-            msg = t(
-                "gateway.rollback.restored",
-                hash=result["restored_to"],
-                reason=result["reason"],
-            )
+            from tools.checkpoint_manager import nothing_restored
+
+            if nothing_restored(result):
+                msg = t("gateway.rollback.nothing_restored", hash=result["restored_to"])
+            else:
+                msg = t(
+                    "gateway.rollback.restored",
+                    hash=result["restored_to"],
+                    reason=result["reason"],
+                )
             skipped = result.get("skipped_user_edits") or []
             if skipped:
                 shown = ", ".join(skipped[:5])
@@ -4176,12 +4181,28 @@ class GatewaySlashCommandsMixin:
                     "gateway.rollback.kept_oversize",
                     files=shown + more,
                 )
+            unbacked = result.get("skipped_unbacked") or []
+            if unbacked:
+                shown = ", ".join(unbacked[:5])
+                more = f" (+{len(unbacked) - 5})" if len(unbacked) > 5 else ""
+                msg += "\n" + t(
+                    "gateway.rollback.kept_unbacked",
+                    files=shown + more,
+                )
             failed = result.get("failed_deletes") or []
             if failed:
                 shown = ", ".join(failed[:5])
                 more = f" (+{len(failed) - 5})" if len(failed) > 5 else ""
                 msg += "\n" + t(
                     "gateway.rollback.failed_deletes",
+                    files=shown + more,
+                )
+            nested = result.get("not_restorable") or []
+            if nested:
+                shown = ", ".join(nested[:5])
+                more = f" (+{len(nested) - 5})" if len(nested) > 5 else ""
+                msg += "\n" + t(
+                    "gateway.rollback.not_restorable",
                     files=shown + more,
                 )
             return msg

@@ -2054,6 +2054,10 @@ def dump_api_request_debug(
     like timeout). Intended for debugging provider-side 4xx failures where
     retries are not useful.
     """
+    from tools.no_tools import no_tools_mode
+
+    if no_tools_mode():
+        return None
     try:
         body = copy.deepcopy(api_kwargs)
         body.pop("timeout", None)

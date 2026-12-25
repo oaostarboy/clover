@@ -616,6 +616,7 @@ class DelegationActivityTracker:
                 if et in {
                     "subagent.progress", "subagent.text",
                     "subagent.late_result", "subagent.awaiting",
+                    "subagent.todo",
                 }:
                     return None, []
                 group = DelegationGroup(group_id=group_id, created_at=now)

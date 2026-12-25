@@ -90,6 +90,9 @@ DEFAULT_GATE_MAX_RETRIES = 3
 _GATE_OUTPUT_TAIL_CHARS = 3000
 
 
+# Every continuation prompt below starts with this.
+GOAL_CONTINUATION_PREFIX = "[Continuing toward your standing goal"
+
 CONTINUATION_PROMPT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
@@ -831,6 +834,11 @@ def _warn_dropped_write(manager: str, kind: str, session_id: str) -> None:
     )
 
 
+# Serializes "read the stored goal, then write it" against other writers in
+# this process. Never held while a gate command or the judge runs.
+_GOAL_WRITE_LOCK = threading.RLock()
+
+
 def load_goal(session_id: str) -> Optional[GoalState]:
     """Load the goal for a session, or None if none exists."""
     if not session_id:
@@ -861,7 +869,8 @@ def save_goal(session_id: str, state: GoalState) -> None:
         _warn_dropped_write("GoalManager", "goal", session_id)
         return
     try:
-        db.set_meta(_meta_key(session_id), state.to_json())
+        with _GOAL_WRITE_LOCK:
+            db.set_meta(_meta_key(session_id), state.to_json())
     except Exception as exc:
         logger.debug("GoalManager: set_meta failed: %s", exc)
 
@@ -1431,6 +1440,9 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        # Cleared rows stay in the DB for audit only; to callers there is no goal.
+        if self._state is not None and self._state.status == "cleared":
+            self._state = None
 
     # --- introspection ------------------------------------------------
 
@@ -1661,7 +1673,7 @@ class GoalManager:
             lines.append(f"- {i}. $ {g.command}{status}")
         return "\n".join(lines)
 
-    def _check_gates(self) -> Optional[Dict[str, Any]]:
+    def _check_gates(self, stored_turns: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
         Returns ``None`` when there are no gates or every gate passes —
@@ -1680,7 +1692,7 @@ class GoalManager:
             return None
 
         fingerprint = workspace_fingerprint()
-        for gate in state.gates:
+        for gate in list(state.gates):
             unchanged = (
                 bool(fingerprint)
                 and gate.last_exit_code not in (None, 0)
@@ -1690,60 +1702,149 @@ class GoalManager:
                 passed, exit_code, tail = False, int(gate.last_exit_code or -1), gate.last_output_tail
             else:
                 passed, exit_code, tail = run_gate(gate)
-            gate.last_exit_code = exit_code
-            gate.last_output_tail = tail
-            if passed:
-                gate.attempts = 0
-                gate.last_failed_fingerprint = ""
-                continue
-
-            gate.attempts += 1
-            gate.last_failed_fingerprint = fingerprint
-            skipped_note = " (workspace unchanged since last failure — not re-run)" if unchanged else ""
-
-            if gate.attempts > gate.max_retries:
-                state.status = "paused"
-                state.paused_reason = (
-                    f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}"
+            with _GOAL_WRITE_LOCK:
+                changed = self._adopt_user_changes(state, stored_turns)
+                if changed is not None:
+                    return changed
+                if not any(g is gate for g in state.gates):
+                    continue  # removed while it ran
+                decision = self._record_gate_result(
+                    state, gate, passed, exit_code, tail, fingerprint, unchanged,
                 )
                 save_goal(self.session_id, state)
-                return {
-                    "status": "paused",
-                    "should_continue": False,
-                    "continuation_prompt": None,
-                    "verdict": "gate_failed",
-                    "reason": f"gate exhausted retries: $ {gate.command}",
-                    "message": (
-                        f"⏸ Goal paused — quality gate still failing after "
-                        f"{gate.max_retries} retries: $ {gate.command} "
-                        f"(exit {exit_code}). Fix it manually or /goal gate remove it, "
-                        f"then /goal resume."
-                    ),
-                }
+            if decision is not None:
+                return decision
+        return None
 
-            save_goal(self.session_id, state)
-            prompt = CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
-                goal=state.goal,
-                command=gate.command,
-                exit_code=exit_code,
-                attempt=gate.attempts,
-                max_retries=gate.max_retries,
-                output=tail or "(no output)",
+    def _record_gate_result(
+        self,
+        state: GoalState,
+        gate: GoalGate,
+        passed: bool,
+        exit_code: int,
+        tail: str,
+        fingerprint: str,
+        unchanged: bool,
+    ) -> Optional[Dict[str, Any]]:
+        """Store one gate's result on *state*; a decision dict if it failed."""
+        gate.last_exit_code = exit_code
+        gate.last_output_tail = tail
+        if passed:
+            gate.attempts = 0
+            gate.last_failed_fingerprint = ""
+            return None
+
+        gate.attempts += 1
+        gate.last_failed_fingerprint = fingerprint
+        skipped_note = " (workspace unchanged since last failure — not re-run)" if unchanged else ""
+
+        if gate.attempts > gate.max_retries:
+            state.status = "paused"
+            state.paused_reason = (
+                f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}"
             )
             return {
-                "status": "active",
-                "should_continue": True,
-                "continuation_prompt": prompt,
+                "status": "paused",
+                "should_continue": False,
+                "continuation_prompt": None,
                 "verdict": "gate_failed",
-                "reason": f"gate failed (exit {exit_code}): $ {gate.command}",
+                "reason": f"gate exhausted retries: $ {gate.command}",
                 "message": (
-                    f"✗ Quality gate failed ({state.turns_used}/{state.max_turns} turns, "
-                    f"attempt {gate.attempts}/{gate.max_retries}){skipped_note}: $ {gate.command}"
+                    f"⏸ Goal paused — quality gate still failing after "
+                    f"{gate.max_retries} retries: $ {gate.command} "
+                    f"(exit {exit_code}). Fix it manually or /goal gate remove it, "
+                    f"then /goal resume."
                 ),
             }
 
-        save_goal(self.session_id, state)
-        return None
+        prompt = CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
+            goal=state.goal,
+            command=gate.command,
+            exit_code=exit_code,
+            attempt=gate.attempts,
+            max_retries=gate.max_retries,
+            output=tail or "(no output)",
+        )
+        return {
+            "status": "active",
+            "should_continue": True,
+            "continuation_prompt": prompt,
+            "verdict": "gate_failed",
+            "reason": f"gate failed (exit {exit_code}): $ {gate.command}",
+            "message": (
+                f"✗ Quality gate failed ({state.turns_used}/{state.max_turns} turns, "
+                f"attempt {gate.attempts}/{gate.max_retries}){skipped_note}: $ {gate.command}"
+            ),
+        }
+
+    def _adopt_user_changes(
+        self, state: GoalState, stored_turns: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Take over what the user changed in the stored goal during a check.
+
+        Gates and the judge can run for minutes. Meanwhile /goal and /subgoal
+        write through their own manager, so *state* may be old. The user's
+        edits are copied into *state* in place. Returns an "inactive" decision
+        when this check no longer counts: the goal was paused, cleared or
+        replaced, or (``stored_turns`` no longer matches) resumed or checked by
+        someone else, who then starts the next turn. Call with
+        ``_GOAL_WRITE_LOCK`` held, and save before releasing it.
+        """
+        latest = load_goal(self.session_id)
+        if latest is not None and latest.created_at < state.created_at:
+            latest = None  # an older goal: the write of this one was dropped
+        if self._state is state and state.status == "active":
+            if latest is None:
+                return None
+            if (
+                latest.status == "active"
+                and latest.created_at == state.created_at
+                and stored_turns in (None, latest.turns_used)
+            ):
+                state.subgoals = latest.subgoals
+                state.contract = latest.contract
+                state.max_turns = latest.max_turns
+                state.waiting_on_pid = latest.waiting_on_pid
+                state.waiting_on_session = latest.waiting_on_session
+                state.waiting_until = latest.waiting_until
+                state.waiting_reason = latest.waiting_reason
+                state.waiting_since = latest.waiting_since
+                # Keep our gate objects: they carry this check's results.
+                ours = {g.command: g for g in state.gates}
+                state.gates = [ours.get(g.command, g) for g in latest.gates]
+                return None
+            self._state = None if latest.status == "cleared" else latest
+        now = self._state
+        return {
+            "status": now.status if now else None,
+            "should_continue": False,
+            "continuation_prompt": None,
+            "verdict": "inactive",
+            "reason": "goal changed while it was being checked",
+            "message": "",
+        }
+
+    def _waiting_decision(self) -> Optional[Dict[str, Any]]:
+        """The decision while a wait barrier holds, else None."""
+        if not self.is_waiting():
+            return None
+        state = self._state
+        if state.waiting_on_session is not None:
+            tgt = f"session {state.waiting_on_session}"
+        elif state.waiting_on_pid is not None:
+            tgt = f"pid {state.waiting_on_pid}"
+        else:
+            remaining = max(0, int(state.waiting_until - time.time()))
+            tgt = f"{remaining}s remaining"
+        reason = state.waiting_reason or tgt
+        return {
+            "status": "active",
+            "should_continue": False,
+            "continuation_prompt": None,
+            "verdict": "waiting",
+            "reason": reason,
+            "message": f"⏳ Goal parked — waiting on {tgt}: {reason}",
+        }
 
     # --- /goal wait barrier -------------------------------------------
 
@@ -1901,36 +2002,32 @@ class GoalManager:
                 "message": "",
             }
 
-        # Wait barrier: if the loop is parked (on a live process OR a time
-        # deadline that hasn't passed), quiesce — do NOT burn a turn or call
-        # the judge. Resumes automatically once the barrier clears.
-        if self.is_waiting():
-            if state.waiting_on_session is not None:
-                tgt = f"session {state.waiting_on_session}"
-            elif state.waiting_on_pid is not None:
-                tgt = f"pid {state.waiting_on_pid}"
-            else:
-                remaining = max(0, int(state.waiting_until - time.time()))
-                tgt = f"{remaining}s remaining"
-            reason = state.waiting_reason or tgt
-            return {
-                "status": "active",
-                "should_continue": False,
-                "continuation_prompt": None,
-                "verdict": "waiting",
-                "reason": reason,
-                "message": f"⏳ Goal parked — waiting on {tgt}: {reason}",
-            }
+        with _GOAL_WRITE_LOCK:
+            # The user may have paused or edited the goal since it was loaded.
+            changed = self._adopt_user_changes(state)
+            if changed is not None:
+                return changed
 
-        # Count the turn that just finished.
-        state.turns_used += 1
-        state.last_turn_at = time.time()
+            # Wait barrier: if the loop is parked (on a live process OR a time
+            # deadline that hasn't passed), quiesce — do NOT burn a turn or call
+            # the judge. Resumes automatically once the barrier clears.
+            waiting = self._waiting_decision()
+            if waiting is not None:
+                return waiting
+
+            # Count the turn that just finished. Saved now, so that a resume
+            # during the check (it resets the count) can be told apart.
+            state.turns_used += 1
+            state.last_turn_at = time.time()
+            save_goal(self.session_id, state)
+            stored = load_goal(self.session_id)
+            stored_turns = stored.turns_used if stored is not None else None
 
         # Quality gates run BEFORE the LLM judge: a failing gate is
         # deterministic evidence the goal is not done, so the judge call is
         # skipped entirely and the gate's output drives the next turn. Gate
         # continuations respect the same turn budget as judge continuations.
-        gate_decision = self._check_gates()
+        gate_decision = self._check_gates(stored_turns)
         if gate_decision is not None:
             if gate_decision.get("should_continue") and state.turns_used >= state.max_turns:
                 state.status = "paused"
@@ -1950,6 +2047,7 @@ class GoalManager:
                 }
             return gate_decision
 
+        judged = (list(state.subgoals), state.contract.to_dict(), [g.command for g in state.gates])
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal,
             last_response,
@@ -1957,6 +2055,29 @@ class GoalManager:
             background_processes=background_processes,
             contract=state.contract if state.has_contract() else None,
         )
+        with _GOAL_WRITE_LOCK:
+            changed = self._adopt_user_changes(state, stored_turns)
+            if changed is not None:
+                return changed
+            criteria = (list(state.subgoals), state.contract.to_dict(), [g.command for g in state.gates])
+            if verdict == "done" and criteria != judged:
+                # The judge never saw the new criteria, so its "done" is void.
+                verdict = "continue"
+                reason = "the goal's criteria changed while it was being checked"
+            return self._apply_judge_verdict(
+                state, verdict, reason, parse_failed, wait_directive, transport_failed,
+            )
+
+    def _apply_judge_verdict(
+        self,
+        state: GoalState,
+        verdict: str,
+        reason: str,
+        parse_failed: bool,
+        wait_directive: Optional[Dict[str, Any]],
+        transport_failed: bool,
+    ) -> Dict[str, Any]:
+        """Turn the judge's answer into a saved state and a decision dict."""
         state.last_verdict = verdict
         state.last_reason = reason
 
@@ -2092,6 +2213,10 @@ class GoalManager:
             }
 
         save_goal(self.session_id, state)
+        # The user parked the goal while the judge was running.
+        waiting = self._waiting_decision()
+        if waiting is not None:
+            return waiting
         return {
             "status": "active",
             "should_continue": True,

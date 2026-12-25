@@ -729,7 +729,9 @@ def build_turn_context(
     _fg_limit.begin_turn(agent, persist_user_display_kind, completion_delegation_ids)
 
     # Log conversation turn start for debugging/observability.
-    _preview_text = summarize_user_message_for_log(user_message)
+    from tools.no_tools import no_tools_mode
+
+    _preview_text = "[not logged]" if no_tools_mode() else summarize_user_message_for_log(user_message)
     _msg_preview = (_preview_text[:80] + "...") if len(_preview_text) > 80 else _preview_text
     _msg_preview = _msg_preview.replace("\n", " ")
     logger.info(

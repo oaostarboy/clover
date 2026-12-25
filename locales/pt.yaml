@@ -294,6 +294,9 @@ Future messages in this room will use that transcript until `/reset` or another 
     restored:              "✅ Restaurado para o checkpoint {hash}: {reason}\nFoi guardado automaticamente um snapshot anterior ao rollback."
     kept_user_edits:       "↷ As suas edições manuais foram mantidas: {files}\nUse /rollback <N> --all para restaurar essas também."
     kept_oversize:         "↷ Mantido (grande demais para os checkpoints, sem cópia guardada para reverter): {files}"
+    kept_unbacked:         "↷ Mantido (não está na cópia de segurança): {files}"
+    nothing_restored:      "⚠️ Nenhum ficheiro foi restaurado do checkpoint {hash}."
+    not_restorable:        "⚠️ Não é possível restaurar (os checkpoints não guardam repositórios git aninhados): {files}"
     failed_deletes:        "⚠️ Não foi possível remover (mantido no lugar): {files}"
     restore_failed:        "❌ {error}"
 

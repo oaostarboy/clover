@@ -294,6 +294,9 @@ Future messages in this room will use that transcript until `/reset` or another 
     restored:              "✅ Восстановлено до контрольной точки {hash}: {reason}\nСнимок перед откатом сохранён автоматически."
     kept_user_edits:       "↷ Ваши ручные правки сохранены: {files}\nИспользуйте /rollback <N> --all, чтобы восстановить и их."
     kept_oversize:         "↷ Сохранено (слишком большой для контрольных точек, нет сохранённой копии для отката): {files}"
+    kept_unbacked:         "↷ Сохранено (нет в резервной копии): {files}"
+    nothing_restored:      "⚠️ Из контрольной точки {hash} не восстановлено ни одного файла."
+    not_restorable:        "⚠️ Нельзя восстановить (вложенные репозитории git не сохраняются в контрольных точках): {files}"
     failed_deletes:        "⚠️ Не удалось удалить (файл оставлен на месте): {files}"
     restore_failed:        "❌ {error}"
 

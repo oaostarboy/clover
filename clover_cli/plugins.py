@@ -4251,6 +4251,10 @@ class PluginManager:
                 # The ledger owns teardown.  Clearing manager-local containers by
                 # itself leaves process-global tools/platforms/providers installed.
                 self.unload()
+            if env_var_enabled("CLOVER_ACP_NO_TOOLS"):
+                logger.info("No-tools session — plugin discovery skipped")
+                self._discovered = True
+                return
             if env_var_enabled("CLOVER_SAFE_MODE"):
                 logger.info("CLOVER_SAFE_MODE=1 — plugin discovery skipped")
                 self._discovered = True

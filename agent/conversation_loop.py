@@ -4757,6 +4757,24 @@ def run_conversation(
                 # said no to images" — those are transient and must
                 # route to the normal retry path.
                 _status_ok = _err_status is None or (400 <= int(_err_status) < 500)
+                from tools.no_tools import no_tools_mode, picture_refused
+
+                refused = picture_refused(
+                    classify_api_error(api_error, provider=agent.provider or "", model=agent.model or "").reason.value,
+                    _looks_like_image_rejection and _status_ok,
+                    api_error,
+                ) if no_tools_mode() else None
+                if refused:
+                    return {
+                        "final_response": "The model did not see the picture.",
+                        "messages": messages,
+                        "api_calls": api_call_count,
+                        "completed": False,
+                        "failed": True,
+                        "error": "The model did not see the picture.",
+                        "failure_reason": refused,
+                        "failure_retryable": False,
+                    }
                 if (
                     getattr(agent, "_vision_supported", True)
                     and _looks_like_image_rejection
@@ -6505,6 +6523,8 @@ def run_conversation(
                             base_url=_base,
                             model=_model,
                         )
+                    from tools.no_tools import no_tools_mode
+
                     return {
                         "final_response": _nonretryable_summary,
                         "messages": messages,
@@ -6512,6 +6532,8 @@ def run_conversation(
                         "completed": False,
                         "failed": True,
                         "error": _nonretryable_summary,
+                        # The host tells "signed out" from "failed" by this alone: it gets no text.
+                        **({"failure_reason": classified.reason.value} if no_tools_mode() else {}),
                     }
 
                 if retry_count >= max_retries:

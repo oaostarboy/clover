@@ -752,6 +752,51 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [
+      'names a file that was kept instead of calling it restored',
+      '/rollback abc d/f',
+      { reason: 'one', restored_files: [], skipped_unbacked: ['d/f'], success: true },
+      'rollback did not restore d/f\nkept (not in the safety backup): d/f'
+    ],
+    [
+      'lists everything the restore left alone',
+      '/rollback abc',
+      {
+        failed_deletes: ['locked'],
+        not_restorable: ['sub'],
+        reason: 'one',
+        restored_files: ['a.txt'],
+        skipped_oversize: ['1', '2', '3', '4', '5', '6'],
+        skipped_unbacked: ['notes.txt'],
+        skipped_user_edits: ['mine.txt'],
+        success: true
+      },
+      [
+        'rollback restored workspace: one',
+        'kept your edits: mine.txt',
+        'kept (too large for checkpoints): 1, 2, 3, 4, 5 (+1 more)',
+        'kept (not in the safety backup): notes.txt',
+        'could not remove: locked',
+        'not restorable (nested git repos, checkpoints do not store them): sub'
+      ].join('\n')
+    ],
+    [
+      'stays short when all files were restored',
+      '/rollback abc',
+      { reason: 'one', success: true },
+      'rollback restored workspace: one'
+    ]
+  ])('/rollback %s', async (_name, command, answer, expected) => {
+    patchUiState({ sid: 'sid-abc' })
+    const rpc = vi.fn(() => Promise.resolve(answer))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)(command)).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith(expected))
+    expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+  })
+
   it('hot-swaps the live indicator when /indicator <style> succeeds', async () => {
     const rpc = vi.fn(() => Promise.resolve({ value: 'emoji' }))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })

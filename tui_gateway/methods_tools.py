@@ -1411,7 +1411,8 @@ def _(rid, params: dict) -> dict:
         def go(mgr, cwd):
             resolved = _resolve_checkpoint_hash(mgr, cwd, target)
             result = mgr.restore(cwd, resolved, file_path=file_path or None)
-            if result.get("success") and not file_path:
+            # Every file kept: the chat still matches the disk, so leave it.
+            if result.get("success") and not file_path and result.get("restored_files") != []:
                 removed = 0
                 with session["history_lock"]:
                     history = _history_without_ephemeral_scaffolding(
