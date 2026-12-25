@@ -2183,10 +2183,38 @@ class CloverACPAgent(acp.Agent):
 
     async def prompt(self, prompt: list, session_id: str, **kwargs: Any) -> PromptResponse:
         self.turn_started()
+        claimed: dict[str, Any] = {}
         try:
-            return await self._prompt_turn(prompt, session_id, **kwargs)
+            return await self._prompt_turn(prompt, session_id, claimed, **kwargs)
         finally:
+            self._release_turn(session_id, claimed)
             self.turn_finished()
+
+    def _release_turn(self, session_id: str, claimed: dict[str, Any]) -> None:
+        """Whatever ended the request, its turn must not leave the chat busy.
+
+        ``claimed`` is empty when the request ran no turn (queued, a command).
+        A normal turn is idle by now; this is for one that broke off.
+        """
+        state = claimed.get("state")
+        if state is None:
+            return
+
+        def release(_run: Any = None) -> None:
+            with state.runtime_lock:
+                # A newer turn is not ours to end.
+                if state.is_running and self._turns_started.get(session_id) == claimed["turn"]:
+                    state.is_running = False
+                    state.current_prompt_text = ""
+                    self._forget_interrupt(state)
+
+        run = claimed.get("run")
+        if run is None:
+            release()
+        else:
+            # A dropped request does not end its worker thread, and two turns
+            # must not share one agent. Runs at once if the thread has ended.
+            run.add_done_callback(release)
 
     async def _prompt_turn(
         self,
@@ -2198,6 +2226,8 @@ class CloverACPAgent(acp.Agent):
             | EmbeddedResourceContentBlock
         ],
         session_id: str,
+        claimed: dict[str, Any],
+        /,
         **kwargs: Any,
     ) -> PromptResponse:
         """Run Clover on the user's prompt and stream events back to the editor."""
@@ -2415,6 +2445,7 @@ class CloverACPAgent(acp.Agent):
                     state.cancel_event.clear()
                 turn_number = self._turns_started.get(session_id, 0) + 1
                 self._turns_started[session_id] = turn_number
+                claimed.update(state=state, turn=turn_number)
                 state.current_prompt_text = user_text or "[Image attachment]"
 
         if redirected:
@@ -2626,7 +2657,8 @@ class CloverACPAgent(acp.Agent):
             # stomp on each other's ContextVar writes (CLOVER_SESSION_KEY in
             # particular — used by the interactive sudo password cache scope).
             ctx = contextvars.copy_context()
-            result = await loop.run_in_executor(_executor, ctx.run, _run_agent)
+            claimed["run"] = _executor.submit(ctx.run, _run_agent)
+            result = await asyncio.wrap_future(claimed["run"])
         except Exception:
             logger.exception("Executor error for session %s", session_id)
             if completion is not None:
@@ -2686,7 +2718,8 @@ class CloverACPAgent(acp.Agent):
                     exc_info=True,
                 )
 
-        final_response = result.get("final_response", "")
+        # None, not a missing key, when a Stop came before any reply.
+        final_response = result.get("final_response") or ""
         streamed_message = False
         if silent_filter is not None:
             silent_filter.flush()
