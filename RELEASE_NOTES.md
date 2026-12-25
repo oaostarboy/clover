@@ -15,13 +15,13 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
-## 2.3.0 | Clover C2.3.0 | 2026-12-23
+## 2.3.0 | Clover C2.3.0 | 2026-12-25
 
+- Collab: share a room with friends and their charms. They join from a link.
+- Type / to see every command. New: /undo takes back your last message, /goal sets a goal to work toward.
 - See your charm's subagents work: a card lists the steps and ticks them off as they get done.
-- Stop one subagent without stopping the others.
-- Desktop: click the typing bubble to watch what a charm is thinking and doing.
+- A typed /stop stops the reply at once, and you can stop one subagent without stopping the others.
 - Group chats: a free charm you @-mention starts right away, without waiting for a busy one.
-- Desktop: change a charm's colour, see reactions, and open files a charm makes inside Clover.
 
 ## 2.2.6 | Clover C2.2.6 | 2026-12-21
 
