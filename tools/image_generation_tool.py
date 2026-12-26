@@ -1346,12 +1346,12 @@ def check_image_generation_requirements() -> bool:
     """True if FAL or the explicitly configured image backend is available."""
     try:
         if check_fal_api_key():
-            # Trigger the lazy fal_client import here as the SDK presence
-            # check. Raises ImportError if the optional ``fal-client``
-            # package isn't installed; the caller's except ImportError
-            # below catches that and continues to plugin probing.
-            _load_fal_client()
-            return True
+            # Look only: every first message asks this, so it must not wait for
+            # pip. _submit_fal_request installs fal-client when it is used.
+            from tools.lazy_deps import here_or_installable
+
+            if fal_client is not None or here_or_installable("fal_client", "image.fal"):
+                return True
     except ImportError:
         pass
 

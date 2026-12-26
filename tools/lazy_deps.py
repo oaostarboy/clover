@@ -67,6 +67,7 @@ Adding a new backend:
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import re
@@ -857,6 +858,42 @@ def feature_missing(feature: str) -> tuple[str, ...]:
     return tuple(s for s in feature_specs(feature) if not _is_satisfied(s))
 
 
+def _packages_managed_by() -> str:
+    """The package manager that owns this install and blocks runtime installs, or ""."""
+    if _lazy_install_target() is not None:
+        return ""
+    try:
+        from clover_cli.config import get_managed_system
+
+        return get_managed_system() or ""
+    except Exception:
+        return ""  # config unreadable — do not block the install
+
+
+def can_install(feature: str) -> bool:
+    """Would :func:`ensure` try to install *feature* here? Installs nothing.
+
+    For availability checks: they run on every start and must not wait for pip.
+    """
+    return (
+        feature in LAZY_DEPS
+        and not _unsupported_feature_reason(feature)
+        and not _packages_managed_by()
+        and _allow_lazy_installs()
+    )
+
+
+def here_or_installable(module: str, feature: str) -> bool:
+    """Is *module* here, or may it install at first use? Looks only, never installs."""
+    try:
+        if importlib.util.find_spec(module) is not None:
+            return True
+    except (ImportError, ValueError):  # ValueError: loaded without a spec
+        if sys.modules.get(module) is not None:
+            return True
+    return can_install(feature)
+
+
 def ensure(feature: str, *, prompt: bool = True) -> None:
     """Make sure all packages for ``feature`` are importable.
 
@@ -895,21 +932,15 @@ def ensure(feature: str, *, prompt: bool = True) -> None:
     # The reason string starts with "unsupported " on purpose:
     # refresh_active_features classifies FeatureUnavailable by that prefix and
     # reports anything else as a hard failure rather than a skip.
-    if _lazy_install_target() is None:
-        try:
-            from clover_cli.config import get_managed_system
-
-            managed_by = get_managed_system()
-        except Exception:
-            managed_by = ""  # config unreadable — proceed with the install
-        if managed_by:
-            raise FeatureUnavailable(
-                feature, missing,
-                f"unsupported on {managed_by}-managed installs: this build's "
-                f"packages come from {managed_by}, so Clover cannot install "
-                f"them at runtime. Add the dependencies for {feature!r} via "
-                f"{managed_by} (or run a pip/uv install of Clover instead)."
-            )
+    managed_by = _packages_managed_by()
+    if managed_by:
+        raise FeatureUnavailable(
+            feature, missing,
+            f"unsupported on {managed_by}-managed installs: this build's "
+            f"packages come from {managed_by}, so Clover cannot install "
+            f"them at runtime. Add the dependencies for {feature!r} via "
+            f"{managed_by} (or run a pip/uv install of Clover instead)."
+        )
 
     # Validate every spec against the allowlist + safety regex. Belt and
     # braces — the keys-in-LAZY_DEPS check above already constrains this.
