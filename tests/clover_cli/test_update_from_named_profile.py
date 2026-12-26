@@ -183,3 +183,25 @@ def test_fleet_check_from_a_named_profile_covers_main_and_siblings(monkeypatch, 
     monkeypatch.setattr(update_cmd, "_gateway_pid_install_verdict", lambda pid: "own")
     rows = {row["profile"]: (row["pid"], row["state"]) for row in update_receipt.collect_fleet_versions()}
     assert rows == {"default": (11, "stale"), "kiwi": (12, "stale"), "nova": (13, "stale")}
+
+
+def test_the_one_desktop_app_has_one_record_for_every_profile(monkeypatch, install):
+    """A record per profile made kiwi's update reinstall, and so close, the current app."""
+    from clover_cli import desktop_swap
+
+    app = install.parent / "app" / "clover-desktop"
+    app.parent.mkdir()
+    app.write_text("")
+    (install / "desktop").mkdir()
+    (install / "desktop" / "swap-receipt.json").write_text(json.dumps({"version": "2.3.1", "exec": str(app)}))
+    ctx = desktop_swap.context_from_install(install / "clover-c1", config={})
+    ctx.platform_key, ctx.token_provider = "linux-x64", lambda: ""
+    ctx.public_key_b64 = "key"
+    assets = [{"name": n, "url": n} for n in ("desktop-manifest.json", "desktop-manifest.json.sig")]
+    monkeypatch.setattr(desktop_swap, "_release", lambda *a: {"assets": assets})
+    monkeypatch.setattr(desktop_swap, "_get", lambda *a, **kw: b"")
+    monkeypatch.setattr(desktop_swap, "verify_manifest", lambda *a: {
+        "version": "2.3.1", "assets": {"linux-x64": {"name": "app.tar.gz", "size": 1, "sha256": "", "exec": "x/y"}}})
+    monkeypatch.setattr(desktop_swap, "_space_short_mb", lambda *a: pytest.fail("reinstalls the app that is already current"))
+    assert desktop_swap.swap_desktop(ctx).status == "up_to_date"
+    assert desktop_swap.prebuilt_app_installed() is True
