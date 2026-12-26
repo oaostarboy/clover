@@ -3514,6 +3514,98 @@ def _terminal_width_for_streaming() -> int:
     return max(20, cols - len(_STREAM_PAD) - 2)
 
 
+_ANSI_STYLE_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Characters a terminal may draw one cell wide or two (emoji built from several parts,
+# flags), or that move to a tab stop: their width cannot be known here.
+_UNSURE_WIDTH_RE = re.compile("[\t\u200d\ufe0f\u20e3\U0001F1E6-\U0001F1FF\U0001F3FB-\U0001F3FF]")
+
+
+def _reply_wrap_width() -> int:
+    """Columns a printed reply may use, or 0 when no terminal shows it (file, pipe)."""
+    try:
+        if not sys.stdout.isatty():
+            return 0
+    except Exception:
+        return 0
+    return shutil.get_terminal_size((80, 24)).columns
+
+
+def _wrap_at_words(line: str, width: int) -> str:
+    """Make the terminal's own wrap of *line* fall between words.
+
+    The rest of a row is filled with spaces instead of ending it with a newline. The
+    paragraph stays one logical line, so terminals still join its rows on copy. A line
+    whose width is unsure gets real newlines, because spaces counted wrong would shift
+    every row after them. Only a word longer than a whole row is cut, by the terminal.
+    """
+    from wcwidth import wcwidth
+
+    plain = _ANSI_STYLE_RE.sub("", line)
+    unsure = bool(_UNSURE_WIDTH_RE.search(plain))
+
+    def cells(text: str) -> int:
+        return sum(
+            8 if ch == "\t" else 1 if ch == "\ufe0f" else max(0, wcwidth(ch))
+            for ch in _ANSI_STYLE_RE.sub("", text)
+        )
+
+    if width < 2 or cells(line) <= width:
+        return line
+
+    def alone(ch: str) -> bool:
+        """Chinese and Japanese write no spaces: each character is a word. Korean has spaces."""
+        return len(ch) == 1 and wcwidth(ch) == 2 and not "\uac00" <= ch <= "\ud7a3"
+
+    words: list[str] = []
+    for run in re.findall(r"[ \t]+|[^ \t]+", line):
+        word = ""
+        for ch in run:
+            if alone(ch):
+                words += [word, ch] if word else [ch]
+                word = ""
+            else:
+                word += ch
+        if word:
+            words.append(word)
+
+    out: list[str] = []
+    used = 0
+    for i, word in enumerate(words):
+        size = cells(word)
+        if word.isspace():
+            if used + size >= width and i + 1 < len(words) and used:
+                # The row ends here and the next word starts a new one.
+                size = width - used
+                word = " " * size or "\n"  # after a cut word that ends in the last column
+                if not size:
+                    used = 0
+            out.append(word)
+            used = (used + size - 1) % width + 1 if size else used
+            continue
+        # A word that ends in the last column leaves no room for the space after it.
+        room = width - (i + 1 < len(words) and words[i + 1].isspace())
+        if used and used + size > room:
+            if used >= width and not unsure or alone(word):
+                used = 0  # the terminal starts the next row by itself
+            elif out[-1].isspace() or alone(out[-1]):
+                out.append("\n" if unsure else " " * (width - used))
+                used = 0
+        out.append(word)
+        used = (used + size - 1) % width + 1 if size else used
+    return "".join(out)
+
+
+def _print_reply_line(line: str, before: str = "", after: str = "") -> None:
+    """Print one line of a reply. A redraw wraps it again at the width of that moment."""
+
+    def fitted() -> str:
+        return f"{before}{_wrap_at_words(line, _reply_wrap_width())}{after}"
+
+    _record_output_history_entry(fitted)
+    with _suspend_output_history():
+        _cprint(fitted())
+
+
 def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from rich.markdown import Markdown
@@ -8139,10 +8231,11 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
         # reasoning is visible in real-time even without newlines.
         while "\n" in self._reasoning_buf:
             line, self._reasoning_buf = self._reasoning_buf.split("\n", 1)
-            _cprint(f"{_DIM}{line}{_RST}")
-        if len(self._reasoning_buf) > 80:
-            _cprint(f"{_DIM}{self._reasoning_buf}{_RST}")
-            self._reasoning_buf = ""
+            _print_reply_line(line, _DIM, _RST)
+        if len(self._reasoning_buf) > 80 and " " in self._reasoning_buf.strip():
+            # up to the last space: the word after it may still be growing
+            line, self._reasoning_buf = self._reasoning_buf.rsplit(" ", 1)
+            _print_reply_line(line, _DIM, _RST)
 
     def _close_reasoning_box(self) -> None:
         """Close the live reasoning box if it's open."""
@@ -8150,7 +8243,7 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
             # Flush remaining reasoning buffer
             buf = getattr(self, "_reasoning_buf", "")
             if buf:
-                _cprint(f"{_DIM}{buf}{_RST}")
+                _print_reply_line(buf, _DIM, _RST)
                 self._reasoning_buf = ""
             w = self._scrollback_box_width()
             _cprint(f"{_DIM}└{'─' * (w - 2)}┘{_RST}")
@@ -8359,7 +8452,7 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
         _tc = getattr(self, "_stream_text_ansi", "")
 
         def _emit_one(printed_line: str) -> None:
-            _cprint(f"{_STREAM_PAD}{_tc}{printed_line}{_RST}" if _tc else f"{_STREAM_PAD}{printed_line}")
+            _print_reply_line(printed_line, f"{_STREAM_PAD}{_tc}", _RST if _tc else "")
 
         def _flush_table_buf() -> None:
             buf = self._stream_table_buf
@@ -8470,11 +8563,12 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                 joined = _strip_markdown_syntax(joined)
             block = realign_markdown_tables(joined, _terminal_width_for_streaming())
             for ln in block.split("\n"):
-                _cprint(f"{_STREAM_PAD}{_tc}{ln}{_RST}" if _tc else f"{_STREAM_PAD}{ln}")
+                _print_reply_line(ln, f"{_STREAM_PAD}{_tc}", _RST if _tc else "")
 
         if self._stream_buf:
             line = _strip_markdown_syntax(self._stream_buf) if self.final_response_markdown == "strip" else self._stream_buf
-            _cprint(f"{_STREAM_PAD}{_tc}{line}{_RST}" if _tc else f"{_STREAM_PAD}{line}")
+            for ln in line.split("\n"):
+                _print_reply_line(ln, f"{_STREAM_PAD}{_tc}", _RST if _tc else "")
             self._stream_buf = ""
 
         # Close the response box
@@ -17019,7 +17113,7 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                                 label = f"{label}{datetime.now().strftime(getattr(self, 'timestamp_format', '%H:%M'))} "
                             fill = w - 2 - CloverCLI._status_bar_display_width(label)
                             _cprint(f"\n{_ACCENT}╭─{label}{'─' * max(fill - 1, 0)}╮{_RST}")
-                        _cprint(f"{_STREAM_PAD}{sentence.rstrip()}")
+                        _print_reply_line(sentence.rstrip(), _STREAM_PAD)
                     _tts_display_cb = display_callback
 
                 tts_thread = threading.Thread(
@@ -17442,7 +17536,10 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                         display_reasoning += f"\n{_DIM}  ... ({len(lines) - 10} more lines — /reasoning full to show){_RST}"
                     else:
                         display_reasoning = reasoning.strip()
-                    _cprint(f"\n{r_top}\n{_DIM}{display_reasoning}{_RST}\n{r_bot}")
+                    _cprint(f"\n{r_top}")
+                    for _line in display_reasoning.splitlines():
+                        _print_reply_line(_line, _DIM, _RST)
+                    _cprint(r_bot)
 
             if response and not response_previewed:
                 # Use skin engine for label/color with fallback
@@ -17470,7 +17567,8 @@ class CloverCLI(CLIAgentSetupMixin, CLICommandsMixin):
                     # append-only changes, or the complete replacement otherwise.
                     _post_stream_text = _post_stream_transform_output(response, result)
                     if _post_stream_text.strip():
-                        _cprint(_post_stream_text)
+                        for _line in _post_stream_text.split("\n"):
+                            _print_reply_line(_line)
                 else:
                     _chat_console = ChatConsole()
                     _chat_console.print(Panel(
