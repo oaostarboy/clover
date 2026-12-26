@@ -28,6 +28,9 @@ Resolution ladder for the MAIN provider (first hit wins), ``how`` in brackets:
    up as a fallback, whose credentials resolve unprompted        [borrowed]
 7. the main model, with a longer router timeout                 [main]
 
+A model server on the person's own computer (Ollama, LM Studio, llama.cpp) skips
+steps 1 to 5: any other model there is loaded into memory beside the chosen one.
+
 Step 5 is filled in by a background thread the first time (never inline on a
 user turn); until it lands the main model is used.
 """

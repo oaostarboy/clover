@@ -292,6 +292,37 @@ class TestSpeedProbe:
         gate.set()
 
 
+# ── a model server on the person's own computer ─────────────────────────────
+
+class TestLocalServer:
+    URL = "http://127.0.0.1:11434/v1"
+    IDS = ["qwen3:14b", "llama3.2:3b", "phi-mini:3b"]
+
+    def _pick(self, server, probe):
+        with patch("agent.model_metadata.detect_local_server_type", return_value=server), \
+                patch.object(ac, "_load_fast_catalog", return_value={}), \
+                patch.object(ac, "_fast_catalog_ids", return_value=self.IDS), \
+                patch.object(ac, "_borrow_fast_pick", return_value=None), \
+                patch.object(afm, "start_background_probe", probe):
+            return ac._resolve_fast_pick("delegation_router", "custom", "qwen3:14b", self.URL)
+
+    @pytest.mark.parametrize("server", ["ollama", "lm-studio", "llamacpp"])
+    def test_only_the_chosen_model_is_ever_loaded(self, server):
+        # a winner remembered by an earlier version is ignored too
+        afm.store_probe("custom", self.URL, "llama3.2:3b", 0.2)
+        probe = MagicMock()
+        pick = self._pick(server, probe)
+        assert pick.is_main and pick.model == "qwen3:14b"
+        probe.assert_not_called()
+
+    def test_a_local_proxy_to_cloud_models_still_gets_a_fast_one(self):
+        assert self._pick(None, MagicMock()).model == "phi-mini:3b"
+
+    def test_a_remote_address_is_never_asked_what_it_runs(self):
+        with patch("agent.model_metadata.detect_local_server_type", side_effect=AssertionError):
+            assert not ac._serves_models_from_memory("custom", "https://api.example.com/v1", "")
+
+
 # ── borrowing ──────────────────────────────────────────────────────────────
 
 class TestBorrow:
