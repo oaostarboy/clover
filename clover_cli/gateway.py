@@ -1630,11 +1630,26 @@ def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
     """Relaunch a manually-run profile gateway after its current PID exits."""
     if old_pid <= 0:
         return False
-    return _spawn_gateway_restart_watcher(old_pid, _gateway_run_args_for_profile(profile))
+    try:
+        from clover_cli.profiles import resolve_profile_env
+
+        clover_home = resolve_profile_env(profile)
+    except (FileNotFoundError, ValueError):
+        clover_home = ""
+    return _spawn_gateway_restart_watcher(
+        old_pid, _gateway_run_args_for_profile(profile), clover_home=clover_home
+    )
 
 
-def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str]) -> bool:
-    """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits."""
+def _spawn_gateway_restart_watcher(
+    old_pid: int, run_argv: list[str], *, clover_home: str = ""
+) -> bool:
+    """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits.
+
+    ``clover_home`` is the respawned gateway's own home. The main profile's
+    argv has no ``--profile`` flag, so without it an update started in a named
+    profile brings main's gateway back as that profile.
+    """
     if old_pid <= 0 or not run_argv:
         return False
 
@@ -1692,6 +1707,10 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str]) -> bool:
     # ago (one owner per post-update relaunch; a human's --replace is
     # unaffected).
     respawn_env_overlay = {**respawn_env_overlay, "CLOVER_GATEWAY_AUTORELAUNCH": "1"}
+    if clover_home:
+        respawn_env_overlay["CLOVER_HOME"] = clover_home
+        if respawn_cwd:
+            respawn_cwd = clover_home
 
     # Serialized as JSON literals embedded in the watcher source so the
     # inner respawn can apply cwd= / env= without extra argv plumbing.

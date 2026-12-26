@@ -7109,6 +7109,19 @@ def _systemd_interpreter_path_matches(candidate: str, expected: str) -> bool:
         return False
 
 
+def _install_root_home() -> Path:
+    """Home of this install's main profile: ``<root>`` for ``<root>/profiles/<name>``.
+
+    Uses the anchored profile check, not ``get_default_clover_root()``: that one
+    maps every home below ``~/.clover`` to it, which would let an unrelated
+    custom home there claim the main gateway.
+    """
+    from clover_constants import named_profile_home
+
+    home = Path(get_clover_home())
+    return home.parent.parent if named_profile_home(home) == home else home
+
+
 def _systemd_unit_owned_by_install(
     scope_cmd: list[str], unit: str, interpreter: str | None = None
 ) -> bool:
@@ -7154,7 +7167,8 @@ def _systemd_unit_owned_by_install(
     if not (args[-2:] == ["gateway", "run"] or args[-1:] == ["serve"]):
         return False
     # Shared system Python cannot identify an installation. Require explicit
-    # home metadata, and allow only this home or its named profiles.
+    # home metadata, and allow only the install's root home or its named
+    # profiles: ``/update`` in a named profile's chat updates all of them.
     home_value = fields.get("WorkingDirectory", "")
     env_home = next((item.split("=", 1)[1] for item in fields.get("Environment", "").split() if item.startswith("CLOVER_HOME=")), "")
     if env_home:
@@ -7165,11 +7179,11 @@ def _systemd_unit_owned_by_install(
     if not home_value:
         return False
     try:
-        own_home = os.path.abspath(str(get_clover_home()))
+        root_home = os.path.abspath(str(_install_root_home()))
     except Exception:
         return False
     actual_home = os.path.abspath(home_value)
-    if actual_home != own_home and not actual_home.startswith(own_home + os.sep + "profiles" + os.sep):
+    if actual_home != root_home and not actual_home.startswith(root_home + os.sep + "profiles" + os.sep):
         return False
     # Explicit VIRTUAL_ENV must match the executable's venv.
     venv = next((item.split("=", 1)[1] for item in fields.get("Environment", "").split() if item.startswith("VIRTUAL_ENV=")), "")
@@ -8163,9 +8177,13 @@ def _resume_windows_gateways_after_update(token: dict | None) -> None:
         )
     token['unmapped_relaunched'] = unmapped_relaunched
     if relaunched or unmapped_relaunched:
-        token['relaunch_verification_result'] = _m()._verify_windows_gateway_relaunch(
-            current_profile="default" in relaunched or bool(unmapped_relaunched)
-        )
+        verify: dict = {
+            "current_profile": "default" in relaunched or bool(unmapped_relaunched)
+        }
+        if "default" in relaunched and _install_root_home() != Path(get_clover_home()):
+            # Updated from a named profile: the proof is main's PID file, not ours.
+            verify["home"] = _install_root_home()
+        token['relaunch_verification_result'] = _m()._verify_windows_gateway_relaunch(**verify)
 
 
 # How long a fire-and-forget relaunch gets to prove itself before the resume
@@ -8195,8 +8213,12 @@ def _verify_windows_gateway_relaunch(
     *,
     current_profile: bool = True,
     is_windows: bool | None = None,
+    home: Path | None = None,
 ) -> bool:
     """Prove the post-update relaunch produced a gateway; start one if not.
+
+    ``home`` names the profile home whose gateway must be up when that is not
+    this process's own (main's, for an update started in a named profile).
 
     Relaunch helpers are fire-and-forget: a respawn that dies on import (or
     whose interpreter vanished) used to leave Windows with no gateway and
@@ -8214,13 +8236,19 @@ def _verify_windows_gateway_relaunch(
         from gateway.status import get_running_pid
     except Exception:
         return True
+
+    def _home_gateway_up() -> bool:
+        if home is None:
+            return get_running_pid() is not None
+        return get_running_pid(home / "gateway.pid", cleanup_stale=False) is not None
+
     deadline = _time.monotonic() + (
         _WINDOWS_RELAUNCH_VERIFY_SECONDS if timeout is None else timeout
     )
     while True:
         try:
             if current_profile:
-                if get_running_pid() is not None:
+                if _home_gateway_up():
                     return True
             elif list(find_gateway_pids(all_profiles=True)):
                 return True
@@ -8230,6 +8258,23 @@ def _verify_windows_gateway_relaunch(
             break
         _time.sleep(1.0)
     print("  ⚠ The relaunched gateway did not come up; starting it directly")
+    if home is not None:
+        # The cold start below starts THIS profile's gateway, and is satisfied
+        # by any running one. Start the missing one, as itself.
+        from clover_cli import gateway_windows
+        from clover_constants import reset_clover_home_override, set_clover_home_override
+
+        scope = set_clover_home_override(home)
+        try:
+            gateway_windows._spawn_detached()
+        finally:
+            reset_clover_home_override(scope)
+        deadline = _time.monotonic() + 45.0
+        while not _home_gateway_up():
+            if _time.monotonic() >= deadline:
+                return False
+            _time.sleep(1.0)
+        return True
     return bool(_m()._cold_start_windows_gateway_after_update())
 
 def _discard_lockfile_churn(git_cmd, repo_root):
