@@ -844,24 +844,39 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
     # (`_m().<helper>`), so both always run the same detection code.
     from clover_cli import main as _main
 
+    from clover_cli import windows_app_pause
+
     out: list[PreflightCheck] = []
+    # The updater stops this install's own desktop app and its agents itself.
+    own_agents = windows_app_pause.own_agent_pids()
+    if windows_app_pause.in_app_terminal():
+        out.append(
+            PreflightCheck(
+                "inside_app_terminal",
+                BLOCK,
+                "This terminal is part of the Clover app, which closes during the update and would end it.",
+                "Open Windows Terminal and type: clover update",
+            )
+        )
     if not force:
         scripts_dir = _main._venv_scripts_dir()
         if scripts_dir is not None:
             concurrent = _main._detect_concurrent_clover_instances(scripts_dir)
             if concurrent:
-                non_gateway = _main._filter_non_gateway_concurrent_instances(concurrent)
+                non_gateway = [
+                    m for m in _main._filter_non_gateway_concurrent_instances(concurrent) if m[0] not in own_agents
+                ]
                 if non_gateway:
                     out.append(
                         PreflightCheck(
                             "clover_exe_running",
                             BLOCK,
                             f"{len(non_gateway)} other Clover window(s) are using the program files, so Windows won't let the update replace them.",
-                            "Close other Clover terminal windows and the Clover desktop app, then try again.",
+                            "Close other Clover terminal windows, then try again.",
                         )
                     )
     if not force_venv:
-        holders = _main._detect_venv_python_processes()
+        holders = [h for h in _main._detect_venv_python_processes() if h[0] not in own_agents]
         if holders:
             # Desktop GUI-updater hand-off (`update --gateway --force` with the
             # update marker claimed): the updater reaps leftover backends in
@@ -905,7 +920,7 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
                         "venv_in_use",
                         BLOCK,
                         f"Other Clover programs are using the files the update must replace: {names}{more}.",
-                        "Close the Clover desktop app and any other Clover windows (a running chat gateway is fine; it is paused automatically), then try again.",
+                        "Close any other Clover windows (the Clover app and a running chat gateway are fine; the update pauses them itself), then try again.",
                     )
                 )
     if not out:

@@ -5382,6 +5382,7 @@ def _is_update_restart_watcher_cmdline(cmdline_low: str) -> bool:
     return (
         "clover_cli.update_restart_watcher" in cmdline_low
         or "update_restart_watcher.py" in cmdline_low
+        or "windows_app_keeper.py" in cmdline_low  # brings the desktop app back, stdlib only too
     )
 
 
@@ -8715,6 +8716,11 @@ def _cmd_update_impl(args, gateway_mode: bool):
     # benefit. Anything not positively identified as a gateway (TUI shell,
     # Desktop backend child, unreadable cmdline) still aborts exactly as
     # before.
+    #
+    # The same goes for the agents of this install's own desktop app: the
+    # updater stops the app below and starts it again (windows_app_pause).
+    from clover_cli import windows_app_pause as _app_pause
+
     if _m()._is_windows() and not getattr(args, "force", False):
         scripts_dir = _m()._venv_scripts_dir()
         if scripts_dir is not None:
@@ -8723,6 +8729,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 non_gateway = _m()._filter_non_gateway_concurrent_instances(
                     concurrent
                 )
+                if non_gateway:
+                    _own_agents = _app_pause.own_agent_pids()
+                    non_gateway = [m for m in non_gateway if m[0] not in _own_agents]
                 if non_gateway:
                     print(
                         _format_concurrent_instances_message(
@@ -8760,6 +8769,14 @@ def _cmd_update_impl(args, gateway_mode: bool):
             )
     except Exception:
         pass
+
+    # The app first: its host would start its agents again. ``cmd_update``
+    # brings it back however this run ends, and a separate keeper does when
+    # this process dies.
+    _app_refusal = _app_pause.stop_for_update()
+    if _app_refusal:
+        print(f"✗ {_app_refusal}")
+        sys.exit(2)
 
     # Arm the restart watcher BEFORE stopping anything. The block further down
     # arms it again from the resume token; this one closes the window between

@@ -9547,6 +9547,9 @@ def _reexec_dependency_sync_off_windows_shim(*, action: str = "update") -> bool:
                 except Exception as exc:
                     logger.debug("Could not hand the restart beacon to %s: %s",
                                  _UPDATE_HANDED_OFF_TO, exc)
+                from clover_cli import windows_app_pause
+
+                windows_app_pause.hand_off(_UPDATE_HANDED_OFF_TO)
             if action == "repair":
                 print("Windows: finishing the repair under the venv Python…", flush=True)
             else:
@@ -11087,6 +11090,11 @@ def cmd_update(args):
             _pf_report = _preflight.gate_cli_update(args, gateway_mode=gateway_mode)
             if _pf_report is not None and _pf_report.blocked:
                 sys.exit(_preflight.PREFLIGHT_EXIT_BLOCKED)
+            if not gateway_mode and not getattr(args, "yes", False):
+                from clover_cli.working_charms import confirm_update
+
+                if not confirm_update():
+                    sys.exit(0)
         _self()._cmd_update_impl(args, gateway_mode=gateway_mode)
     except SystemExit as _update_exit:
         # Receipt boundary (#91283 review): the impl has many early
@@ -11131,6 +11139,10 @@ def cmd_update(args):
             warn_if_receipt_lost()
         except Exception:
             pass
+        # Windows: the desktop app this run closed opens again, whatever happened.
+        from clover_cli import windows_app_pause
+
+        windows_app_pause.resume()
         _update_lock.release()
         _finalize_update_output(_update_io_state)
         # The detached watcher owns post-restart verification. In direct CLI
