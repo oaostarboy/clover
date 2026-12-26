@@ -858,12 +858,9 @@ def _tts_ready() -> bool:
     The wake flow is fully hands-free (wake → speak → hear the reply); without
     TTS the reply is silent and the loop is pointless.
 
-    PROBE, not an installer: ``check_tts_requirements`` lazily pip-installs the
-    provider SDK via ``_import_*`` → ``lazy_deps.ensure`` — running that inside
-    a status poll froze wake.status for the length of a pip install (and a
-    failed install marked the wake word unavailable, unmounting the desktop
-    ear). When the provider's deps aren't installed yet, "installable at first
-    use" counts as ready and we never touch pip from here.
+    PROBE, not an installer: a status poll must never wait for pip, and a failed
+    install must not mark the wake word unavailable. "Installable at first use"
+    counts as ready, the same rule as ``check_tts_requirements``.
     """
     try:
         from tools.tts_tool import _get_provider, _load_tts_config

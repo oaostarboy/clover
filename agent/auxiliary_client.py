@@ -1272,6 +1272,16 @@ def _resolve_fast_pick(
     return pick
 
 
+def _serves_models_from_memory(pid: str, base_url: str, api_key: str) -> bool:
+    """Ollama, LM Studio or llama.cpp on a local address. A local proxy to cloud models is not."""
+    from agent.model_metadata import detect_local_server_type, is_local_endpoint
+
+    url = base_url or str(getattr(_get_provider_profile_safe(pid), "base_url", "") or "")
+    return is_local_endpoint(url) and detect_local_server_type(url, api_key=api_key) in {
+        "ollama", "lm-studio", "llamacpp",
+    }
+
+
 def _walk_fast_ladder(task, provider, model, base_url, api_key, allow_probe):
     FastPick = aux_fast_model.FastPick
     main_pick = FastPick(provider, model, "main")
@@ -1280,6 +1290,11 @@ def _walk_fast_ladder(task, provider, model, base_url, api_key, allow_probe):
     # 0. the main model already is a small fast one -- nothing to swap.
     if aux_fast_model.looks_fast(model):
         return FastPick(provider, model, "family")
+
+    # A model server on the person's own computer: a second model is loaded next to the
+    # chosen one and takes its memory, so nothing there is swapped or speed-tested.
+    if _serves_models_from_memory(pid, base_url, api_key):
+        return _borrow_fast_pick(task, provider) or main_pick
 
     # a) the provider profile's explicit fast model (no network).
     explicit = _static_fast_model(pid)

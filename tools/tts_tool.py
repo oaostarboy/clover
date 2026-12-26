@@ -3678,8 +3678,42 @@ def text_to_speech_tool(
 # ===========================================================================
 # Requirements check
 # ===========================================================================
+# Voices whose package installs at first use: provider -> (module, lazy_deps feature, importer).
+_LAZY_SDKS = {
+    "edge": ("edge_tts", "tts.edge", "_import_edge_tts"),
+    "elevenlabs": ("elevenlabs", "tts.elevenlabs", "_import_elevenlabs"),
+    "mistral": ("mistralai", "tts.mistral", "_import_mistral_client"),
+}
+
+
+def _sdk_ready(provider: str) -> bool:
+    """Is the voice's package here, or may it install at first use? Looks only, never installs."""
+    module, feature, _ = _LAZY_SDKS[provider]
+    try:
+        from tools.lazy_deps import here_or_installable
+
+        return here_or_installable(module, feature)
+    except Exception:
+        return False
+
+
+def _install_sdk(provider: str) -> bool:
+    """Real use of *provider* starts: install its package if it is missing. False when it can't speak."""
+    if provider not in _LAZY_SDKS:
+        return True
+    try:
+        globals()[_LAZY_SDKS[provider][2]]()
+        return True
+    except ImportError:
+        return provider == "edge" and _check_neutts_available()
+
+
 def check_tts_requirements() -> bool:
     """Return whether the explicitly resolved TTS provider can run.
+
+    A probe: the tool list of every first message calls it, so it must not install
+    or use the network. A package that installs at first use counts as available;
+    text_to_speech_tool and stream_tts_to_speaker install it when they really speak.
 
     Availability must mirror :func:`text_to_speech_tool` dispatch. Unrelated
     cloud credentials do not make the default Edge backend usable, and an
@@ -3692,17 +3726,9 @@ def check_tts_requirements() -> bool:
         return True
 
     if provider == "edge":
-        try:
-            _import_edge_tts()
-            return True
-        except ImportError:
-            return _check_neutts_available()
+        return _sdk_ready("edge") or _check_neutts_available()
     if provider == "elevenlabs":
-        try:
-            _import_elevenlabs()
-        except ImportError:
-            return False
-        return bool(_resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs"))
+        return _sdk_ready("elevenlabs") and bool(_resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs"))
     if provider == "openai":
         if importlib.util.find_spec("openai") is None:
             return False
@@ -3730,11 +3756,7 @@ def check_tts_requirements() -> bool:
             or _resolve_provider_key("GOOGLE_API_KEY", "gemini")
         )
     if provider == "mistral":
-        try:
-            _import_mistral_client()
-        except ImportError:
-            return False
-        return bool(_resolve_provider_key("MISTRAL_API_KEY", "mistral"))
+        return _sdk_ready("mistral") and bool(_resolve_provider_key("MISTRAL_API_KEY", "mistral"))
     if provider == "neutts":
         return _check_neutts_available()
     if provider == "kittentts":
@@ -3990,8 +4012,17 @@ def stream_tts_to_speaker(
 
         # Prefer a chunked streamer for low time-to-first-audio; fall back to
         # per-sentence sync synthesis (universal — edge + every non-streamer).
-        from tools.tts_streaming import SentenceChunker, resolve_streaming_provider
+        from tools.tts_streaming import ElevenLabsStreamer, SentenceChunker, resolve_streaming_provider
         streamer = resolve_streaming_provider(tts_config, preferred=provider)
+
+        # check_tts_requirements only looks, so the package may still be missing.
+        # One install for the whole reply; without it the text is shown, not spoken.
+        if isinstance(streamer, ElevenLabsStreamer):
+            can_speak = _install_sdk("elevenlabs")
+        else:
+            can_speak = streamer is not None or _install_sdk(_get_provider(tts_config))
+        if not can_speak:
+            logger.warning("Speech is off for this reply: the voice package could not be installed")
 
         # No chunked streamer: per-sentence sync synthesis, pipelined so the
         # next sentence synthesizes while the current one plays (closed in the
@@ -4252,6 +4283,8 @@ def stream_tts_to_speaker(
             # Display raw sentence on screen before TTS processing
             if display_callback is not None:
                 display_callback(sentence)
+            if not can_speak:
+                return
             # No chunked streamer → per-sentence sync synthesis (universal),
             # pipelined: this enqueues and returns, so sentence n+1 is already
             # synthesizing while sentence n is still playing.
