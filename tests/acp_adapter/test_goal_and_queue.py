@@ -585,7 +585,8 @@ async def test_stopped_first_goal_turn_does_not_come_back(chat, cleared):
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_message_of_the_user_still_comes_back(chat):
+async def test_a_stopped_message_of_the_user_is_not_forgotten(chat):
+    """Unlike a stopped goal turn. It is in the history, so it is not asked again."""
     loop = asyncio.get_running_loop()
     chat.slash("/goal ship it")
     chat.agent.during[1] = lambda: asyncio.run_coroutine_threadsafe(
@@ -593,8 +594,10 @@ async def test_a_stopped_message_of_the_user_still_comes_back(chat):
     ).result(10)
     await chat.send("look at a.txt")
     await chat.send("no, b.txt")
-    assert chat.agent.runs[1].startswith("look at a.txt")
-    assert chat.agent.runs[1].endswith("no, b.txt")
+    assert chat.state.history[0]["content"] == "look at a.txt"
+    assert "look at a.txt" not in chat.agent.runs[1]
+    assert "stopped" in chat.agent.runs[1]
+    assert chat.agent.runs[1].endswith("\n\nno, b.txt")
 
 
 # -- The app hears how the goal ended ----------------------------------------

@@ -845,6 +845,26 @@ class CloverACPAgent(acp.Agent):
             if stopped.startswith(GOAL_CONTINUATION_PREFIX) or self._is_goal_text(state, stopped):
                 state.interrupted_prompt_text = ""
 
+    @staticmethod
+    def _after_stop(state: SessionState, stopped: str, text: str) -> str:
+        """*text* as the message to answer, with the *stopped* request as background.
+
+        The request is cancelled: a correction ("not that file") must find its
+        target, but nothing of it may run again by itself. The history mostly
+        has it already; it is quoted only when it does not (a queued message
+        stopped before its turn, for example).
+        """
+        said = [m.get("content") for m in state.history if m.get("role") == "user"]
+        # Two user messages in a row are joined with an empty line between them.
+        known = any(f"\n\n{content}".endswith(f"\n\n{stopped}") for content in said)
+        quote = "" if known else f"\n<stopped_request>\n{stopped}\n</stopped_request>"
+        return (
+            f"[The user stopped the previous request before it finished.{quote}\n"
+            "That request is cancelled and is background only. Do not continue it, repeat it or run any "
+            "part of it again (no commands, no subagents), unless the new message asks for that or corrects it.\n"
+            f"Answer the new message below.]\n\n{text}"
+        )
+
     def _is_stale_goal_turn(self, session_id: str, text: str) -> bool:
         """A goal turn that was picked up just before the goal was paused or done."""
         from clover_cli.goals import GOAL_CONTINUATION_PREFIX
@@ -2183,10 +2203,38 @@ class CloverACPAgent(acp.Agent):
 
     async def prompt(self, prompt: list, session_id: str, **kwargs: Any) -> PromptResponse:
         self.turn_started()
+        claimed: dict[str, Any] = {}
         try:
-            return await self._prompt_turn(prompt, session_id, **kwargs)
+            return await self._prompt_turn(prompt, session_id, claimed, **kwargs)
         finally:
+            self._release_turn(session_id, claimed)
             self.turn_finished()
+
+    def _release_turn(self, session_id: str, claimed: dict[str, Any]) -> None:
+        """Whatever ended the request, its turn must not leave the chat busy.
+
+        ``claimed`` is empty when the request ran no turn (queued, a command).
+        A normal turn is idle by now; this is for one that broke off.
+        """
+        state = claimed.get("state")
+        if state is None:
+            return
+
+        def release(_run: Any = None) -> None:
+            with state.runtime_lock:
+                # A newer turn is not ours to end.
+                if state.is_running and self._turns_started.get(session_id) == claimed["turn"]:
+                    state.is_running = False
+                    state.current_prompt_text = ""
+                    self._forget_interrupt(state)
+
+        run = claimed.get("run")
+        if run is None:
+            release()
+        else:
+            # A dropped request does not end its worker thread, and two turns
+            # must not share one agent. Runs at once if the thread has ended.
+            run.add_done_callback(release)
 
     async def _prompt_turn(
         self,
@@ -2198,6 +2246,8 @@ class CloverACPAgent(acp.Agent):
             | EmbeddedResourceContentBlock
         ],
         session_id: str,
+        claimed: dict[str, Any],
+        /,
         **kwargs: Any,
     ) -> PromptResponse:
         """Run Clover on the user's prompt and stream events back to the editor."""
@@ -2248,10 +2298,8 @@ class CloverACPAgent(acp.Agent):
         # /steer on an idle session has no in-flight tool call to inject into.
         # Rewrite it so the payload runs as a normal user prompt, matching the
         # gateway's behavior (gateway/run.py ~L4898). Two sub-cases:
-        #   1. Zed-interrupt salvage — a prior prompt was cancelled by the
-        #      client right before /steer arrived; replay it with the steer
-        #      text attached as explicit correction/guidance so the user's
-        #      in-flight work isn't lost.
+        #   1. A prior prompt was cancelled right before /steer arrived: run
+        #      the steer text, with that prompt as background (_after_stop).
         #   2. Plain idle — no prior work to salvage; just run the steer
         #      payload as a regular prompt. Without this, _cmd_steer would
         #      silently append to state.queued_prompts and respond with
@@ -2269,10 +2317,7 @@ class CloverACPAgent(acp.Agent):
                     else:
                         rewrite_idle = True
             if interrupted_prompt:
-                user_text = (
-                    f"{interrupted_prompt}\n\n"
-                    f"User correction/guidance after interrupt: {steer_text}"
-                )
+                user_text = self._after_stop(state, interrupted_prompt, steer_text)
                 user_content = user_text
             elif rewrite_idle:
                 user_text = steer_text
@@ -2283,19 +2328,16 @@ class CloverACPAgent(acp.Agent):
             and not user_text.startswith("/")
         ):
             # Some ACP clients implement "stop and send" as two protocol calls:
-            # cancel the active prompt, then submit plain correction text. Keep
-            # the cancelled request attached so deictic follow-ups ("not that
-            # file") still have an explicit target.
+            # cancel the active prompt, then submit plain correction text. Say
+            # what was cancelled, so that deictic follow-ups ("not that file")
+            # still have an explicit target.
             interrupted_prompt = ""
             with state.runtime_lock:
                 if not state.is_running and state.interrupted_prompt_text:
                     interrupted_prompt = state.interrupted_prompt_text
                     state.interrupted_prompt_text = ""
             if interrupted_prompt:
-                user_text = (
-                    f"{interrupted_prompt}\n\n"
-                    f"User correction/guidance after interrupt: {user_text}"
-                )
+                user_text = self._after_stop(state, interrupted_prompt, user_text)
                 user_content = user_text
 
         # Intercept slash commands — handle locally without calling the LLM.
@@ -2333,6 +2375,8 @@ class CloverACPAgent(acp.Agent):
                             acp.update_agent_message_text(t("gateway.retry.no_previous")),
                         )
                     return PromptResponse(stop_reason="end_turn")
+                # The user asks for it again, so it is not cancelled any more.
+                state.interrupted_prompt_text = ""
                 if self._conn:
                     await self._conn.session_update(
                         session_id, acp.update_user_message_text(retry_text)
@@ -2415,6 +2459,7 @@ class CloverACPAgent(acp.Agent):
                     state.cancel_event.clear()
                 turn_number = self._turns_started.get(session_id, 0) + 1
                 self._turns_started[session_id] = turn_number
+                claimed.update(state=state, turn=turn_number)
                 state.current_prompt_text = user_text or "[Image attachment]"
 
         if redirected:
@@ -2626,7 +2671,8 @@ class CloverACPAgent(acp.Agent):
             # stomp on each other's ContextVar writes (CLOVER_SESSION_KEY in
             # particular — used by the interactive sudo password cache scope).
             ctx = contextvars.copy_context()
-            result = await loop.run_in_executor(_executor, ctx.run, _run_agent)
+            claimed["run"] = _executor.submit(ctx.run, _run_agent)
+            result = await asyncio.wrap_future(claimed["run"])
         except Exception:
             logger.exception("Executor error for session %s", session_id)
             if completion is not None:
@@ -2686,7 +2732,8 @@ class CloverACPAgent(acp.Agent):
                     exc_info=True,
                 )
 
-        final_response = result.get("final_response", "")
+        # None, not a missing key, when a Stop came before any reply.
+        final_response = result.get("final_response") or ""
         streamed_message = False
         if silent_filter is not None:
             silent_filter.flush()

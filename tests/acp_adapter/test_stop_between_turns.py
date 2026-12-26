@@ -1,4 +1,4 @@
-"""Stop while no turn runs: the next message must still be answered.
+"""Stop, and turns that break off: the next message must still be answered.
 
 The agent, goal manager and session store are REAL. Only the model is fake: a
 local HTTP server that speaks the chat completions protocol.
@@ -31,7 +31,9 @@ class Model:
 
     def __init__(self):
         self.asked = []
+        self.conversation = []  # all messages of the latest request
         self.during = lambda: None
+        self.command = None  # the next answer runs this in the terminal tool
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -46,18 +48,25 @@ class Model:
                 if "messages" not in body:
                     return self.send_error(404)
                 model.asked.append(body["messages"][-1]["content"])
+                model.conversation = body["messages"]
                 model.during()
                 text = f"answer {len(model.asked)}"
+                message, finish = {"role": "assistant", "content": text}, "stop"
+                if model.command:
+                    call = {"name": "terminal", "arguments": json.dumps({"command": model.command})}
+                    model.command = None
+                    message["content"], finish = None, "tool_calls"
+                    message["tool_calls"] = [{"index": 0, "id": "call_1", "type": "function", "function": call}]
                 base = {"id": "x", "created": 1, "model": "fake"}
                 usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
                 if body.get("stream"):
                     chunk = {**base, "object": "chat.completion.chunk", "usage": usage, "choices": [
-                        {"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": "stop"},
+                        {"index": 0, "delta": message, "finish_reason": finish},
                     ]}
                     kind, out = "text/event-stream", f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
                 else:
                     reply = {**base, "object": "chat.completion", "usage": usage, "choices": [
-                        {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"},
+                        {"index": 0, "message": message, "finish_reason": finish},
                     ]}
                     kind, out = "application/json", json.dumps(reply)
                 try:
@@ -79,6 +88,7 @@ class Sessions(SessionManager):
     def __init__(self, db, url):
         super().__init__(db=db)
         self.url = url
+        self.toolsets = []
 
     def _make_agent(self, *, session_id, cwd, **_kw):
         agent = AIAgent(
@@ -87,7 +97,7 @@ class Sessions(SessionManager):
             provider="custom",
             model="fake",
             platform="acp",
-            enabled_toolsets=[],
+            enabled_toolsets=self.toolsets,
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
@@ -145,18 +155,76 @@ class Chat:
 
         self.conn.on_update = on_update
 
+    def next_turn_returns(self, **result):
+        """The next turn does not reach the model; the one after it is real again."""
+        agent = self.state.agent
+
+        def once(**_kwargs):
+            del agent.run_conversation
+            return {"messages": [], **result}
+
+        agent.run_conversation = once
+
+    async def stop_during_a_command(self, folder, text):
+        self.manager.toolsets = ["terminal"]
+        self.state = self.manager.create_session(cwd=str(folder))
+        self.id = self.state.session_id
+        started = folder / "started"
+        self.model.command = f"touch '{started}'; sleep 45"
+        turn = asyncio.create_task(self.send(text))
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert not turn.done() and time.monotonic() < deadline, self.conn.shown
+            await asyncio.sleep(0.05)
+        await self.server.cancel(self.id)
+        return await turn
+
+    async def stop_while_the_model_thinks(self, text):
+        loop = asyncio.get_running_loop()
+        release = threading.Event()
+
+        def stop_then_hang():
+            self.stop_from_thread(loop)
+            release.wait(30)
+
+        self.model.during = stop_then_hang
+        try:
+            return await self.send(text)
+        finally:
+            release.set()
+            self.model.during = lambda: None
+
     async def hello_is_answered(self, *, with_stopped=None):
-        """``with_stopped``: a stopped message comes along, as after any Stop."""
+        """``with_stopped``: this stopped message comes along, as cancelled."""
         before = len(self.model.asked)
         response = await self.send("hello")
         (asked,) = self.model.asked[before:]
         if with_stopped is None:
             assert asked == "hello"
         else:
-            assert asked.startswith(with_stopped)
-            assert asked.endswith("hello")
-        assert f"answer {before + 1}" in self.conn.shown
+            assert_cancelled_then(asked, "hello")
+            assert self.times_told(with_stopped) == 1
+        # Text after a tool call starts with a paragraph break.
+        assert f"answer {before + 1}" in [text.strip() for text in self.conn.shown]
         assert response.stop_reason == "end_turn"
+
+
+    def times_told(self, text):
+        """How often the model sees *text* from the user, history included."""
+        said = [m["content"] for m in self.model.conversation if m["role"] == "user"]
+        return sum(str(content).count(text) for content in said)
+
+
+def assert_cancelled_then(asked, new):
+    """The stopped request is marked as cancelled; *new* is the one to answer."""
+    note, _, message = asked.rpartition("\n\n")
+    assert message == new
+    note = note.lower()
+    assert "stopped" in note and "cancelled" in note
+    assert "do not" in note and "unless" in note
+    assert "commands" in note and "subagents" in note
+    assert note.splitlines()[-1].endswith("answer the new message below.]")
+    assert "correction/guidance" not in note
 
 
 def is_card(update, _text):
@@ -370,3 +438,212 @@ async def test_a_steer_at_the_very_end_of_a_turn_is_kept(chat):
     chat.state.agent.run_conversation = late_steer
     await chat.send("first")
     assert chat.state.agent._pending_steer == "use blue"
+
+
+@pytest.mark.asyncio
+async def test_stop_while_a_command_runs(chat, tmp_path):
+    started = time.monotonic()
+    response = await chat.stop_during_a_command(tmp_path, "paint the shed")
+    assert response.stop_reason == "cancelled"
+    assert time.monotonic() - started < 40
+    assert not chat.state.is_running
+    await chat.hello_is_answered(with_stopped="paint the shed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new, asked_for", [("hello", "hello"), ("/steer use blue", "use blue")])
+async def test_a_stopped_request_is_background_for_the_next_message(chat, tmp_path, new, asked_for):
+    """It is in the history already: say that it was stopped, do not ask it again."""
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send(new)
+    assert_cancelled_then(chat.model.asked[-1], asked_for)
+    assert "paint the shed" not in chat.model.asked[-1]
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new", ["go on", "do it now"])
+async def test_a_stopped_request_can_run_when_the_next_message_asks_for_it(chat, tmp_path, new):
+    """The AI is told what was stopped, and nothing of the Stop holds the command back."""
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    done = tmp_path / "done"
+    chat.model.command = f"touch '{done}'"
+    before = len(chat.model.asked)
+    response = await chat.send(new)
+    assert_cancelled_then(chat.model.asked[before], new)
+    assert chat.times_told("paint the shed") == 1
+    assert done.exists()
+    assert response.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_stop_before_any_reply_marks_the_request_as_stopped(chat):
+    """The history then ends with the request, and joins it to the next message."""
+    await chat.stop_while_the_model_thinks("paint the shed")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+async def test_two_stops_in_a_row_do_not_pile_up(chat, tmp_path):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.stop_while_the_model_thinks("mow the lawn")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+    assert chat.times_told("mow the lawn") == 1
+
+
+@pytest.mark.asyncio
+async def test_two_stops_before_any_reply_do_not_pile_up(chat):
+    """The history joins both requests to one message; the second is found in it."""
+    await chat.stop_while_the_model_thinks("paint the shed")
+    await chat.stop_while_the_model_thinks("mow the lawn")
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("paint the shed") == 1
+    assert chat.times_told("mow the lawn") == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_after_a_correction_in_the_turn_does_not_repeat_the_request(chat):
+    """The correction is the last user message then, not the request itself."""
+    loop = asyncio.get_running_loop()
+
+    def correct():
+        chat.model.during = lambda: chat.stop_from_thread(loop)
+        asyncio.run_coroutine_threadsafe(chat.send("in blue"), loop).result(10)
+
+    chat.model.during = correct
+    response = await chat.send("paint the shed")
+    assert response.stop_reason == "cancelled"
+    chat.model.during = lambda: None
+    await chat.send("hello")
+    assert_cancelled_then(chat.model.asked[-1], "hello")
+    assert chat.times_told("in blue") == 1
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["hello", "/steer use blue"])
+async def test_a_stop_is_told_once(chat, tmp_path, first):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send(first)
+    assert chat.state.interrupted_prompt_text == ""
+    await chat.send("and now?")
+    assert chat.model.asked[-1] == "and now?"
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_stop_is_not_told_to_leave_it(chat, tmp_path):
+    await chat.stop_during_a_command(tmp_path, "paint the shed")
+    await chat.send("/retry")
+    assert chat.model.asked[-1] == "paint the shed"
+    assert chat.times_told("paint the shed") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_turn_without_a_reply_ends_as_cancelled(chat):
+    """After a Stop the agent's ``final_response`` is None, not an empty text."""
+    chat.next_turn_returns(final_response=None, interrupted=True)
+    real = chat.state.agent.run_conversation
+
+    def stopped(**kwargs):
+        chat.state.cancel_event.set()
+        return real(**kwargs)
+
+    chat.state.agent.run_conversation = stopped
+    response = await chat.send("work")
+    assert response.stop_reason == "cancelled"
+    assert not chat.state.is_running
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_an_error_before_the_agent_starts_does_not_leave_the_chat_busy(chat, monkeypatch):
+    def broken(*_a, **_kw):
+        raise RuntimeError("no callback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("acp_adapter.server.make_step_cb", broken)
+        with pytest.raises(RuntimeError, match="no callback"):
+            await chat.send("work")
+    assert not chat.state.is_running
+    await chat.hello_is_answered()
+
+
+@pytest.mark.asyncio
+async def test_an_error_after_the_agent_ended_does_not_leave_the_chat_busy(chat):
+    """A message queued meanwhile is kept, and runs after the next one."""
+    async def broken(_update, text):
+        if text == "reply":
+            chat.conn.on_update = None
+            chat.state.queued_prompts.append("second")
+            raise RuntimeError("cannot send")
+
+    chat.conn.on_update = broken
+    chat.next_turn_returns(final_response="reply")
+    with pytest.raises(RuntimeError, match="cannot send"):
+        await chat.send("work")
+    assert not chat.state.is_running
+    await chat.send("hello")
+    assert chat.model.asked == ["hello", "second"]
+
+
+@pytest.mark.asyncio
+async def test_an_error_after_a_turn_leaves_the_next_running_turn_alone(chat, monkeypatch):
+    """The first request breaks off late, while a newer turn already runs."""
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    running = asyncio.Event()
+    newer = []
+
+    def hang():
+        loop.call_soon_threadsafe(running.set)
+        release.wait(30)
+
+    async def broken(_state):
+        monkeypatch.undo()
+        chat.model.during = hang
+        newer.append(asyncio.create_task(chat.send("newer")))
+        await asyncio.wait_for(running.wait(), 30)
+        raise RuntimeError("no usage")
+
+    monkeypatch.setattr(chat.server, "_send_usage_update", broken)
+    try:
+        with pytest.raises(RuntimeError, match="no usage"):
+            await chat.send("first")
+        assert chat.state.is_running
+    finally:
+        release.set()
+    await newer[0]
+    assert not chat.state.is_running
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_request_stays_busy_until_its_agent_has_ended(chat):
+    """Two turns must never share one agent, so the worker thread decides."""
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    running = asyncio.Event()
+
+    def hang():
+        loop.call_soon_threadsafe(running.set)
+        release.wait(30)
+
+    chat.model.during = hang
+    turn = asyncio.create_task(chat.send("work"))
+    try:
+        await asyncio.wait_for(running.wait(), 30)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        assert chat.state.is_running
+    finally:
+        release.set()
+    deadline = time.monotonic() + 30
+    while chat.state.is_running and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    chat.model.during = lambda: None
+    await chat.hello_is_answered()
