@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.1 | Clover C2.3.1 | 2026-12-26
+
+- Clover Windwaker now works on Linux (X11): a charm can work in the window you're in. Off until you turn it on.
+- Group chats: one answer per question, and every whole answer reaches the room.
+- The first message is ready faster, above all without internet.
+- In the terminal, replies no longer cut words in half.
+- With an AI on your own computer, only the one you picked is loaded.
+- Clover says "charm" everywhere on the computer, in every language.
+
 ## 2.3.0 | Clover C2.3.0 | 2026-12-25
 
 - Collab: share a room with friends and their charms. They join from a link.
