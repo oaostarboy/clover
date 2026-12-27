@@ -1144,9 +1144,6 @@ def chat_check_requested(args_text: str) -> bool:
 # Rendering
 # ---------------------------------------------------------------------------
 
-SKIP_HINT_CLI = "To skip the pre-check in an emergency: clover update --skip-preflight"
-
-
 def format_cli_block(report: PreflightReport) -> str:
     lines = ["✗ Update not started: the pre-check found a problem. Nothing was changed.", ""]
     for check in report.blocks:
@@ -1155,8 +1152,7 @@ def format_cli_block(report: PreflightReport) -> str:
             lines.append(f"    Fix: {check.fix}")
         lines.append(f"    (code: {check.code})")
         lines.append("")
-    lines.append(f"  {SKIP_HINT_CLI}")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip()
 
 
 def format_cli_warnings(report: PreflightReport) -> str:
