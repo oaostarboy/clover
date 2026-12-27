@@ -831,7 +831,7 @@ def classify_venv_holders(
     return remaining
 
 
-def check_windows_locks(*, force: bool = False, force_venv: bool = False, gateway_mode: bool = False) -> list[PreflightCheck]:
+def _windows_locks_now(*, force: bool = False, force_venv: bool = False, gateway_mode: bool = False) -> list[PreflightCheck]:
     """Windows: other Clover programs holding files the update must replace.
 
     Mirrors the updater's own two refusals (concurrent ``clover.exe``; venv
@@ -848,6 +848,7 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
 
     out: list[PreflightCheck] = []
     # The updater stops this install's own desktop app and its agents itself.
+    # Listed again after each scan: an agent may start a helper while it runs.
     own_agents = windows_app_pause.own_agent_pids()
     if windows_app_pause.in_app_terminal():
         out.append(
@@ -863,6 +864,7 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
         if scripts_dir is not None:
             concurrent = _main._detect_concurrent_clover_instances(scripts_dir)
             if concurrent:
+                own_agents |= windows_app_pause.own_agent_pids()
                 non_gateway = [
                     m for m in _main._filter_non_gateway_concurrent_instances(concurrent) if m[0] not in own_agents
                 ]
@@ -876,7 +878,10 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
                         )
                     )
     if not force_venv:
-        holders = [h for h in _main._detect_venv_python_processes() if h[0] not in own_agents]
+        holders = _main._detect_venv_python_processes()
+        if holders:
+            own_agents |= windows_app_pause.own_agent_pids()
+            holders = [h for h in holders if h[0] not in own_agents]
         if holders:
             # Desktop GUI-updater hand-off (`update --gateway --force` with the
             # update marker claimed): the updater reaps leftover backends in
@@ -926,6 +931,23 @@ def check_windows_locks(*, force: bool = False, force_venv: bool = False, gatewa
     if not out:
         out.append(PreflightCheck("windows_files_free", OK, "No other Clover program is holding the files."))
     return out
+
+
+# An agent's short version checks can outlive the process that asked, and then nothing
+# ties them to the app. They end within seconds, so look again before refusing.
+_LOCK_RECHECKS = 2
+_LOCK_RECHECK_SECONDS = 3.0
+
+
+def check_windows_locks(*, force: bool = False, force_venv: bool = False, gateway_mode: bool = False) -> list[PreflightCheck]:
+    """The Windows file checks, repeated briefly while something seems to hold the files."""
+    checks = _windows_locks_now(force=force, force_venv=force_venv, gateway_mode=gateway_mode)
+    for _ in range(_LOCK_RECHECKS):
+        if not any(c.code in ("clover_exe_running", "venv_in_use") for c in checks):
+            break
+        time.sleep(_LOCK_RECHECK_SECONDS)
+        checks = _windows_locks_now(force=force, force_venv=force_venv, gateway_mode=gateway_mode)
+    return checks
 
 
 def check_network(root: Path, branch: str, settings: dict) -> list[PreflightCheck]:

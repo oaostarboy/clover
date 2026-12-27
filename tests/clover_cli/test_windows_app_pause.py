@@ -98,6 +98,7 @@ def test_precheck_passes_own_agents_and_still_refuses_others(extra, codes):
     shims = [(31, "clover.exe"), *extra]
     holders = [(p, n, f"{n} x") for p, n in [(32, "python.exe"), *extra]]
     with patch.object(cli_main, "_is_windows", return_value=True), \
+         patch.object(pf, "_LOCK_RECHECK_SECONDS", 0), \
          patch.object(pf, "_is_windows", return_value=True), \
          patch.object(wap, "own_agent_pids", return_value={30, 31, 32, 33}), \
          patch.object(wap, "in_app_terminal", return_value=False), \
@@ -277,3 +278,17 @@ def test_the_updater_starts_no_python_without_a_console(name):
 
     source = (Path(wap.__file__).parent / name).read_text(encoding="utf-8")
     assert '"DETACHED_PROCESS"' not in source and "subprocess.DETACHED_PROCESS" not in source
+
+
+@pytest.mark.parametrize("busy_looks,refused", [(1, False), (2, False), (99, True)])
+def test_precheck_waits_for_a_short_helper_but_not_for_a_real_blocker(busy_looks, refused):
+    looks = []
+
+    def now(**_):
+        looks.append(1)
+        busy = len(looks) <= busy_looks
+        return [pf.PreflightCheck("venv_in_use", pf.BLOCK, "x", "y") if busy else pf.PreflightCheck("windows_files_free", pf.OK, "x")]
+
+    with patch.object(pf, "_windows_locks_now", side_effect=now), patch.object(pf, "_LOCK_RECHECK_SECONDS", 0):
+        assert any(c.status == pf.BLOCK for c in pf.check_windows_locks()) is refused
+    assert len(looks) == min(busy_looks + 1, 3)
