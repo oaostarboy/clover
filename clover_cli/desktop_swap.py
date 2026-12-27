@@ -268,8 +268,15 @@ def user_data_dir(ctx: SwapContext) -> Path:
     return ctx.home / "Library" / "Application Support" / USER_DATA_DIRNAME
 
 
+def _shared_home(home: Path) -> Path:
+    """The computer has one desktop app, whichever profile asks: its record
+    lives in the root home, never in ``<root>/profiles/<name>``."""
+    from clover_constants import named_profile_home
+    return home.parent.parent if named_profile_home(home) == home else home
+
+
 def state_dir(ctx: SwapContext) -> Path:
-    return ctx.clover_home / "desktop"
+    return _shared_home(ctx.clover_home) / "desktop"
 
 
 def receipt_path(ctx: SwapContext) -> Path:
@@ -295,7 +302,7 @@ def prebuilt_app_installed(clover_home: Optional[Path] = None) -> bool:
         if clover_home is None:
             from clover_constants import get_clover_home
             clover_home = get_clover_home()
-        return (Path(clover_home) / "desktop" / "swap-receipt.json").is_file()
+        return (_shared_home(Path(clover_home)) / "desktop" / "swap-receipt.json").is_file()
     except Exception:
         return False
 
