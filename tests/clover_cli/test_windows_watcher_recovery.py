@@ -119,3 +119,23 @@ def test_waits_for_one_slow_child_and_stable_worker(win, monkeypatch, stuck):
     outcome = watcher.watch(win.beacon, poll=1)
     assert outcome == ("restart-failed" if stuck else "restarted")
     assert len(win.launches) == 1 and 46 <= win.now < 150
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_early_zero_cannot_hide_killed_update(win, monkeypatch, failed):
+    from clover_cli import update_notice
+
+    note = {"at": 1, "session_id": "chat"}
+    (win.home / update_notice.NOTE_NAME).write_text(json.dumps(note))
+    (win.home / ".update_exit_code").write_text("0")
+    win.data["gateways"] = [dict(home=str(win.home), pid=2, argv=win.argv)]
+    win.beacon.write_text(json.dumps(win.data))
+    if failed:
+        monkeypatch.setattr(watcher.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll=lambda: 1))
+    assert watcher.verification_pending(win.home)
+    watcher.watch(win.beacon, poll=1)
+    assert not watcher.verification_pending(win.home)
+    result = update_notice.result_text(win.home, note)
+    assert "didn't finish" in result and "gateway" in result.lower()
+    assert ("couldn't confirm" in result) == failed
+    assert (win.home / ".update_exit_code").read_text() == "1"

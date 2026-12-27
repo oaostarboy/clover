@@ -537,7 +537,8 @@ def verification_pending(clover_home: Path) -> bool:
     """A finalized update receipt is provisional while restart probe runs."""
     try:
         data = json.loads(beacon_path(clover_home).read_text(encoding="utf-8"))
-        return bool(data.get("pre_pull_sha") and data.get("repo"))
+        return bool((data.get("pre_pull_sha") and data.get("repo"))
+                    or (os.name == "nt" and (data.get("gateways") or data.get("gateway_argv"))))
     except (OSError, ValueError):
         return False
 
@@ -821,6 +822,14 @@ def _gateway_running() -> bool:
 
 
 def _finish_restart(beacon, outcome):
+    home = beacon.parent
+    if os.name == "nt" and any((home / name).exists() for name in (
+            ".update_chat.json", ".update_pending.json", ".update_pending.claimed.json")):
+        message = ("The update didn't finish. " + (
+            "The gateway is running again. Send /update to try again." if outcome == "restarted" else
+            "I couldn't confirm every gateway is running. Check logs/update-restart.log."))
+        (home / ".update_output.txt").write_text(message, encoding="utf-8")
+        (home / ".update_exit_code").write_text("1", encoding="utf-8")
     beacon.unlink(missing_ok=True)
     return outcome
 

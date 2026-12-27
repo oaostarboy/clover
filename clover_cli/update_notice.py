@@ -216,6 +216,8 @@ def result_text(home: Path, note: dict) -> str:
     finished = receipt.get("outcome") not in (None, "", "running")
     killed = code is None or (code != 0 and not finished and "✗" not in output)
 
+    if output.startswith("The update didn't finish. ") and "gateway" in output and not rolled_back:
+        return output.strip()
     if code == 0 and not rolled_back:
         if version and version != note.get("version"):
             return f"Clover is updated to {now}."
