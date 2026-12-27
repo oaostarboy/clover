@@ -272,3 +272,35 @@ def test_a_second_update_leaves_the_first_ones_note_alone(home, chat):
     spawn.assert_not_called()
     assert out == ["Clover is already updating. The chat that started it gets the result."]
     assert un.owed(home.path, chat.state.session_id)
+
+
+WEB_BUILD = (
+    "✗ Build failed in 69ms\nerror during build:\nBuild failed with 1 error:\n"
+    "    at error (file:///Users/me/engine/node_modules/rolldown/dist/error.mjs:164:24)\n"
+    "npm error path /Users/me/engine/web\n  ⚠ Web UI build failed (clover web will not be available)\n"
+)
+GATEWAY_DOWN = (
+    "✓ Update complete! (v2.3.2)\n  ⚠ Gateway restart failed: \n"
+    "    The gateway may be DOWN on pre-update code. Recover manually: clover gateway restart\n"
+    "⚠ Update incomplete — some units were not restarted:\n    - ai.clover.gateway\n"
+)
+
+
+@pytest.mark.parametrize("before", ["", WEB_BUILD])
+def test_a_gateway_that_did_not_restart_is_the_reason(home, chat, before):
+    """Its lines start with ⚠, and a harmless web build may have left the last ✗."""
+    un.remember(home.path, chat.state.session_id)
+    _finish(home, 1, before + GATEWAY_DOWN, version="2.3.2")
+    asyncio.run(chat.tell(RESUME))
+    assert _texts(chat) == ["Clover is now version 2.3.2, but the update didn't finish.\n" + un._GATEWAY_WHY]
+
+
+def test_build_errors_and_paths_are_never_the_reason(home, chat):
+    un.remember(home.path, chat.state.session_id)
+    _finish(home, 1, "✗ Failed to fetch updates from origin.\n  see /Users/me/engine/log.txt\n" + WEB_BUILD)
+    asyncio.run(chat.tell(RESUME))
+    text = _texts(chat)[0]
+    assert "Failed to fetch updates from origin." in text
+    assert "/Users" not in text and "Build failed" not in text and "npm" not in text
+    assert un._why("✓ Installed\n" + WEB_BUILD + "Installing pip\n") == ""
+    assert un._why("✗ Cannot continue: C:\\Users\\me\\x.exe is locked\n") == "Cannot continue: a file is locked"

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -179,15 +180,31 @@ def ended_long_ago(home: Path, note: dict) -> bool:
 # ── what to say ────────────────────────────────────────────────────────────
 
 
+# The updater's own words for a gateway it could not bring back (update_cmd.py).
+_GATEWAY_FAILED = ("Update incomplete", "Gateway restart failed")
+_GATEWAY_WHY = "Clover's background service didn't restart. If a charm doesn't answer, restart this computer."
+# Output of the build tools and tracebacks: never the reason, and full of paths.
+_NOISE = re.compile(r"^✗ Build failed in |^error during build|^Build failed with |^npm (error|warn)|^at \S|^File \"|^Traceback|file://")
+_PATH = re.compile(r"(?<![\w:/.])(?:~|[A-Za-z]:)?[/\\][\w.@+-]+[/\\]\S*")
+
+
+def _gateway_failed(output: str) -> bool:
+    return any(words in output for words in _GATEWAY_FAILED)
+
+
 def _why(output: str) -> str:
-    """The updater's own reason: from its last ✗ line on, without its progress lines."""
+    """The updater's own reason, without its progress lines, build errors and paths."""
     from tools.ansi_strip import strip_ansi
 
+    if _gateway_failed(output):
+        return _GATEWAY_WHY
     lines = [line.strip() for line in strip_ansi(output).splitlines()]
-    lines = [line for line in lines if line and not line.startswith(("→", "✓", "(code:"))]
+    lines = [line for line in lines if line and not line.startswith(("→", "✓", "(code:")) and not _NOISE.search(line)]
     at = max((i for i, line in enumerate(lines) if line.startswith("✗")), default=None)
+    if at is None and "✗" in output:
+        return ""  # only build errors: the last lines say nothing about the failure
     picked = lines[-3:] if at is None else lines[at:at + 6]
-    return "\n".join(picked).removeprefix("✗").strip()[:700]
+    return _PATH.sub("a file", "\n".join(picked)).removeprefix("✗").strip()[:700]
 
 
 def result_text(home: Path, note: dict) -> str:
@@ -214,7 +231,7 @@ def result_text(home: Path, note: dict) -> str:
     # Whatever started a killed updater may still write an exit code for it. An updater
     # that ended by itself said why, or finished its receipt.
     finished = receipt.get("outcome") not in (None, "", "running")
-    killed = code is None or (code != 0 and not finished and "✗" not in output)
+    killed = code is None or (code != 0 and not finished and "✗" not in output and not _gateway_failed(output))
 
     if code == 0 and not rolled_back:
         if version and version != note.get("version"):
