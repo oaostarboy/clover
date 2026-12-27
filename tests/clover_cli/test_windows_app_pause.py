@@ -95,6 +95,9 @@ def test_unclear_identity_owns_nothing():
     ([(77, "clover.exe")], {"clover_exe_running", "venv_in_use"}),
 ])
 def test_precheck_passes_own_agents_and_still_refuses_others(extra, codes):
+    # Match the late imports in check_windows_locks after an update module purge.
+    from clover_cli import main as cli_main, windows_app_pause as wap
+
     shims = [(31, "clover.exe"), *extra]
     holders = [(p, n, f"{n} x") for p, n in [(32, "python.exe"), *extra]]
     with patch.object(cli_main, "_is_windows", return_value=True), \

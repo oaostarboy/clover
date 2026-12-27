@@ -47,6 +47,22 @@ def running(home, pid):
     (home / "gateway_state.json").write_text(json.dumps(dict(pid=pid, gateway_state="running")))
 
 
+def test_stale_windows_beacon_expires(win):
+    assert watcher.verification_expired(watcher.WATCHER_MAX_LIFETIME_SECONDS + 300, 600)
+
+
+@pytest.mark.parametrize("record", [101, {"pid": 101, "start_time": 4200}])
+def test_unknown_creation_neither_spawns_nor_confirms(win, monkeypatch, record):
+    running(win.home, 101)
+    (win.home / "gateway.pid").write_text(json.dumps(record))
+    target = dict(home=str(win.home), pid=101, create_time=42, argv=win.argv)
+    monkeypatch.setattr(watcher, "_process_create_time", lambda pid: None)
+    with pytest.raises(RuntimeError):
+        watcher._restart_missing(dict(win.data, gateways=[target]))
+    assert not win.launches
+    assert not watcher._running_worker(target)
+
+
 def test_capture_rejects_base_python(win):
     target = dict(home=str(win.home), pid=2, argv=win.argv)
     path = watcher.write_beacon(win.argv, clover_home=win.home, gateways=[target],
@@ -139,3 +155,99 @@ def test_early_zero_cannot_hide_killed_update(win, monkeypatch, failed):
     assert "didn't finish" in result and "gateway" in result.lower()
     assert ("couldn't confirm" in result) == failed
     assert (win.home / ".update_exit_code").read_text() == "1"
+
+
+@pytest.mark.parametrize("fleet", [False, True])
+def test_reused_pid_never_confirms_stale_state(win, fleet):
+    running(win.home, 120)
+    if fleet:
+        win.data["gateways"] = [dict(home=str(win.home), pid=120, create_time=12, argv=win.argv)]
+    else:
+        (win.home / "gateway.pid").write_text(json.dumps(dict(pid=120, start_time=1200)))
+    win.beacon.write_text(json.dumps(win.data))
+    assert watcher.watch(win.beacon, poll=1) == "restarted"
+    assert len(win.launches) == 1
+
+
+def test_launch_after_old_worker_exits(win, monkeypatch):
+    (win.home / "gateway.pid").write_text("120")
+    monkeypatch.setattr(watcher, "_pid_alive", lambda pid: pid == 101 or (pid == 120 and win.now < 4))
+    watcher._start_windows_worker(win.home, win.argv, dict(env=dict(CLOVER_HOME=str(win.home))))
+    assert len(win.launches) == 1 and win.now >= 14
+
+
+def test_degraded_worker_is_live(win):
+    running(win.home, 120)
+    (win.home / "gateway_state.json").write_text(json.dumps(dict(pid=120, gateway_state="degraded")))
+    assert watcher._running_worker(dict(home=win.home, pid=120)) == (120, 42)
+
+
+def test_service_waits_for_stable_worker(win, monkeypatch):
+    win.data["gateways"] = [dict(home=str(win.home), pid=2, service="Kiwi")]
+    calls = []
+    monkeypatch.setattr(watcher.subprocess, "run", lambda args, **kw: calls.append(args[-1]))
+
+    def advance(seconds):
+        win.now += seconds
+        if win.now == 7:
+            running(win.home, 120)
+
+    monkeypatch.setattr(watcher.time, "sleep", advance)
+    assert watcher._restart_missing(win.data)
+    assert calls == ["Kiwi"] and win.now >= 17 and not win.launches
+
+
+@pytest.mark.parametrize("outcome", ["gateway-healthy", "expired", "no-argv"])
+def test_terminal_cleanup(win, monkeypatch, outcome):
+    if outcome == "gateway-healthy":
+        running(win.home, 120)
+    elif outcome == "expired":
+        monkeypatch.setattr(watcher, "WATCHER_MAX_LIFETIME_SECONDS", 2)
+        monkeypatch.setattr(watcher, "_relaunch_owned_elsewhere", lambda path: True)
+    else:
+        win.data.update(gateway_argv=[], gateways=[dict(home=str(win.home), pid=2)], updater_pid=120,
+                        ready_for_probe=True)
+    win.beacon.write_text(json.dumps(win.data))
+    assert watcher.watch(win.beacon, poll=1) == outcome
+    assert not watcher.verification_pending(win.home)
+
+
+def test_new_update_owns_files(win, monkeypatch):
+    win.beacon.write_text(json.dumps(win.data))
+    other = dict(win.data, updater_pid=99)
+    output = win.home / ".update_output.txt"
+    code = win.home / ".update_exit_code"
+
+    def advance(seconds):
+        win.now += seconds
+        if win.now == 4:
+            win.beacon.write_text(json.dumps(other))
+            (win.home / ".update_chat.json").touch()
+            output.write_text("next")
+            code.write_text("0")
+
+    monkeypatch.setattr(watcher.time, "sleep", advance)
+    watcher.watch(win.beacon, poll=1)
+    assert output.read_text() == "next" and code.read_text() == "0"
+    assert json.loads(win.beacon.read_text()) == other
+
+
+@pytest.mark.parametrize("once", [True, False])
+def test_chat_waits_for_large_fleet(win, monkeypatch, once):
+    from clover_cli import update_notice as notice
+    # Chat imports by module name at call time, even after a module purge.
+    import sys
+    monkeypatch.setitem(sys.modules, "clover_cli.update_restart_watcher", watcher)
+
+    win.data["gateways"] = [dict(home=str(win.home / str(i)), pid=i) for i in range(4)]
+    win.beacon.write_text(json.dumps(win.data))
+    monkeypatch.setattr(notice, "time", watcher.time)
+    monkeypatch.setattr(notice, "updater_alive", lambda home: False)
+    (win.home / ".update_exit_code").write_text("0")
+    ending = notice.Ending(win.home)
+    assert not ending.reached()
+    win.now = 900
+    ready = (lambda: notice.ended_long_ago(win.home, {"at": 0})) if once else ending.reached
+    assert not ready()
+    win.beacon.unlink()
+    assert ready()
