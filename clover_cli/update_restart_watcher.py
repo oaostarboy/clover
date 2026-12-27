@@ -252,6 +252,28 @@ def probe_gateway(root: Path, *, timeout: float = 90, stable_seconds: float = 20
         time.sleep(min(max(poll, 0.01), max(0, deadline - time.monotonic())))
 
 
+def _windows_python(data):
+    # The uv worker's executable can be the base Python. Never resolve the
+    # launcher through a symlink, or trust a bare python.exe from a beacon.
+    saved = Path(data.get("venv_python") or "")
+    if (saved.is_absolute() and saved.parent.name.lower() == "scripts"
+            and saved.name.lower() == "python.exe" and saved.is_file()
+            and (saved.parent.parent / "pyvenv.cfg").is_file()):
+        return saved
+    if data.get("repo"):
+        return Path(data["repo"]) / "venv/Scripts/python.exe"
+    raise RuntimeError("No install venv in Windows restart beacon")
+
+
+def _windows_spec(data, home, argv):
+    python = _windows_python(data)
+    repo = data.get("repo") or str(python.parent.parent.parent)
+    return dict(argv=[str(python), *argv[1:]] if argv else [],
+                cwd=str(home) if Path(home).is_dir() else repo,
+                env=dict(CLOVER_HOME=str(home), VIRTUAL_ENV=str(python.parent.parent),
+                         PYTHONPATH=repo, PYTHONIOENCODING="utf-8", CLOVER_GATEWAY_DETACHED="1"))
+
+
 def _restart_from_beacon(data: dict[str, Any]) -> None:
     supervisor = data.get("supervisor")
     if supervisor in {"systemd", "launchd"}:
@@ -274,7 +296,7 @@ def _restart_from_beacon(data: dict[str, Any]) -> None:
         root = Path(data["repo"])
         # Standalone copy (no clover_constants import): same derivation as
         # _restart_from_beacon above; this branch only runs on Windows.
-        python = Path(data.get("venv_python") or root / "venv" / "Scripts/python.exe")
+        python = _windows_python(data)
         for name in services:
             subprocess.run(
                 [str(python), "-c",
@@ -301,6 +323,12 @@ def _restart_from_beacon(data: dict[str, Any]) -> None:
     kwargs["env"] = {**os.environ, AUTORELAUNCH_ENV: "1"}
     if data.get("gateway_home"):
         kwargs["env"]["CLOVER_HOME"] = data["gateway_home"]
+    if os.name == "nt":
+        home = data.get("gateway_home") or beacon_path().parent
+        spec = _windows_spec(data, home, argv)
+        argv = spec["argv"]
+        kwargs["cwd"] = spec["cwd"]
+        kwargs["env"].update(spec["env"])
     subprocess.Popen(argv, **kwargs)
 
 
@@ -493,6 +521,12 @@ def write_beacon(argv: list[str], *, clover_home: Optional[Path] = None,
         "venv_python": venv_python or (str(Path(sys.executable).absolute())
                                        if sys.prefix != sys.base_prefix else None),
     }
+    if os.name == "nt":
+        payload["repo"] = repo or str(Path(__file__).absolute().parents[1])
+        payload["venv_python"] = str(_windows_python(payload))
+        payload["gateway_home"] = str(path.parent)
+        payload["gateways"] = [dict(g, **_windows_spec(payload, g["home"], g.get("argv")))
+                               for g in payload["gateways"]]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload), encoding="utf-8")
     tmp.replace(path)
@@ -752,6 +786,10 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
             time.sleep(poll)
             continue
 
+        if os.name == "nt":
+            data.setdefault("gateway_home", str(beacon.parent))
+            if data.get("repo"):
+                data["venv_python"] = str(_windows_python(data))
         updater_pid = _beacon_pid(data)
         refreshed_at = float(data.get("refreshed_at") or 0.0)
         age = time.time() - refreshed_at
@@ -847,21 +885,7 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
             if not argv:
                 return "no-argv"
 
-            cwd = data.get("cwd") or None
-            kwargs: dict[str, Any] = {
-                "cwd": cwd,
-                "close_fds": True,
-                "stdin": subprocess.DEVNULL,
-            }
-            if os.name == "nt":  # pragma: no cover
-                kwargs["creationflags"] = (
-                    getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                )
-            else:
-                kwargs["start_new_session"] = True
-            kwargs["env"] = {**os.environ, AUTORELAUNCH_ENV: "1"}
-            subprocess.Popen(argv, **kwargs)
+            _restart_from_beacon(data)
             try:
                 beacon.unlink()
             except Exception:
