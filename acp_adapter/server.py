@@ -2295,6 +2295,9 @@ class CloverACPAgent(acp.Agent):
         if not has_content:
             return PromptResponse(stop_reason="end_turn")
 
+        if await self._tell_update_result(user_text, session_id):
+            return PromptResponse(stop_reason="end_turn")
+
         # /steer on an idle session has no in-flight tool call to inject into.
         # Rewrite it so the payload runs as a normal user prompt, matching the
         # gateway's behavior (gateway/run.py ~L4898). Two sub-cases:
@@ -3598,10 +3601,10 @@ class CloverACPAgent(acp.Agent):
         with its output streamed into this reply like Telegram's.
 
         The updater runs detached, so it survives this `clover acp` process
-        being restarted by the update (the host starts a fresh one)."""
-        from clover_cli import chat_commands
+        being restarted by the update (the host starts a fresh one, which then
+        says how it ended: ``_tell_update_result``)."""
+        from clover_cli import chat_commands, update_notice
         from clover_constants import get_clover_home
-        from tools.ansi_strip import strip_ansi
 
         parts = text.split(maxsplit=1)
         action = self._slash_name(text)
@@ -3611,11 +3614,20 @@ class CloverACPAgent(acp.Agent):
             await send(pre)
             return
         home = get_clover_home()
+        note = None
+        if action == "update":
+            if await asyncio.to_thread(update_notice.already_running, home):
+                await send("Clover is already updating. The chat that started it gets the result.")
+                return
+            update_notice.remember(home, state.session_id)
+            note = update_notice.owed(home, state.session_id)
         try:
             err = await asyncio.to_thread(chat_commands.spawn_update, home, action)
         except Exception as exc:
             err = t("gateway.update.start_failed", error=exc)
         if err:
+            if note is not None:
+                update_notice.claim(home, note)
             await send(err)
             return
         await send(
@@ -3623,9 +3635,72 @@ class CloverACPAgent(acp.Agent):
             if action == "repair"
             else t("gateway.update.starting") + "\n"
         )
+        await self._follow_update(
+            home, note, send, stream=True,
+            poll_interval=poll_interval, stream_interval=stream_interval, timeout=timeout,
+        )
+
+    async def _tell_update_result(self, user_text: str, session_id: str) -> bool:
+        """This chat asked for an update and has not heard how it ended: say so.
+
+        True when *user_text* is only the host's request to pick up the reply
+        that the update cut off. That reply was the updater's, not the model's.
+        """
+        from clover_cli import update_notice
+        from clover_constants import get_clover_home
+
+        home = get_clover_home()
+        note = update_notice.owed(home, session_id)
+        if note is None or self._conn is None:
+            return False
+
+        async def send(chunk: str) -> None:
+            await self._conn.session_update(session_id, acp.update_agent_message_text(chunk))
+
+        if update_notice.HOST_RESUME_MARK in user_text:
+            await self._follow_update(home, note, send, stream=False)
+            return True
+        if await asyncio.to_thread(update_notice.ended_long_ago, home, note):
+            await self._send_update_result(home, note, send, end="\n\n")
+        return False
+
+    @staticmethod
+    async def _send_update_result(home, note: dict, send, *, end: str = "") -> None:
+        """Tell the chat, unless another process already did."""
+        from clover_cli import update_notice
+
+        result = await asyncio.to_thread(update_notice.result_text, home, note)
+        if not update_notice.claim(home, note):
+            return
+        try:
+            await send(result + end)
+        except Exception:
+            update_notice.give_back(home, note)
+            raise
+        from clover_cli.chat_commands import UPDATE_EXIT_CODE
+
+        (home / UPDATE_EXIT_CODE).unlink(missing_ok=True)
+
+    async def _follow_update(
+        self,
+        home,
+        note: Optional[dict],
+        send,
+        *,
+        stream: bool,
+        poll_interval: float = 2.0,
+        stream_interval: float = 4.0,
+        timeout: float = 1800.0,
+    ) -> None:
+        """Wait for the updater and say how it ended. ``stream`` also sends its
+        output; ``note`` is None for /repair, which restarts nothing here."""
+        from clover_cli import chat_commands, update_notice
+        from tools.ansi_strip import strip_ansi
+
         output_path = home / chat_commands.UPDATE_OUTPUT
         exit_path = home / chat_commands.UPDATE_EXIT_CODE
         prompt_path = home / chat_commands.UPDATE_PROMPT
+        ending = update_notice.Ending(home)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         offset = 0
@@ -3634,6 +3709,8 @@ class CloverACPAgent(acp.Agent):
 
         def _read() -> str:
             nonlocal offset
+            if not stream:
+                return ""
             try:
                 data = output_path.read_bytes()
             except OSError:
@@ -3653,23 +3730,23 @@ class CloverACPAgent(acp.Agent):
                 await send(f"```\n{clean}\n```\n")
 
         while loop.time() < deadline:
-            if exit_path.exists():
+            if note is None:
+                over = exit_path.exists()
+            else:
+                over = await asyncio.to_thread(ending.reached)
+            if over:
                 buffer += _read()
                 await _flush()
+                if note is not None:
+                    await self._send_update_result(home, note, send)
+                    return
                 try:
                     from clover_cli.update_contract import parse_update_exit_code
 
                     code = parse_update_exit_code(exit_path.read_text(encoding="utf-8"), home, ())
                 except Exception:
                     code = 1
-                if action == "repair":
-                    await send("Repair finished." if code == 0 else "Repair failed. Run clover doctor.")
-                else:
-                    await send(
-                        "✅ Clover update finished."
-                        if code == 0
-                        else f"❌ Clover update failed (exit code {code})."
-                    )
+                await send("Repair finished." if code == 0 else "Repair failed. Run clover doctor.")
                 exit_path.unlink(missing_ok=True)
                 return
             if prompt_path.exists():
@@ -3682,7 +3759,8 @@ class CloverACPAgent(acp.Agent):
                     (home / chat_commands.UPDATE_RESPONSE).write_text(
                         str(payload.get("default", "")), encoding="utf-8"
                     )
-                    await send(f"(answered with the default: {payload.get('prompt', '')[:200]})\n")
+                    if stream:
+                        await send(f"(answered with the default: {payload.get('prompt', '')[:200]})\n")
                 except Exception:
                     pass
             buffer += _read()

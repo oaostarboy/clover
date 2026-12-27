@@ -134,7 +134,7 @@ def test_update_spawns_shared_updater_and_streams_output(agent, manager, tmp_pat
     assert spawned["action"] == "update"
     text = "".join(out)
     assert "Fetching..." in text and "Done." in text
-    assert "✅" in text
+    assert out[-1].startswith("Clover is up to date"), "the last thing said is how it ended"
 
 
 def test_update_does_not_write_gateway_pending_marker(agent, manager, tmp_path, monkeypatch):
