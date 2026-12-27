@@ -6500,6 +6500,16 @@ def _build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
         lock_file.close()
 
 
+def _web_deps_just_installed(npm_cwd: Path) -> bool:
+    """The updater's record says these exact manifests are installed, toolchain included."""
+    if npm_cwd != PROJECT_ROOT or _is_termux_startup_environment():
+        return False
+    from clover_cli.update_cmd import _npm_lockfile_changed
+    from clover_constants import get_default_clover_root
+
+    return not _npm_lockfile_changed(get_default_clover_root())
+
+
 def _do_build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
     """Build the web UI frontend if npm is available.
 
@@ -6591,7 +6601,12 @@ def _do_build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
             env=build_env,
         )
 
-    r1 = _install_web_deps(silent=True)
+    # `clover update` has just installed this same closure: a second `npm ci`
+    # would delete node_modules and unpack it all again, minutes on Windows.
+    if _web_deps_just_installed(npm_cwd):
+        r1 = subprocess.CompletedProcess([npm], 0)
+    else:
+        r1 = _install_web_deps(silent=True)
     if r1.returncode != 0:
         _say(
             f"  {'✗' if fatal else '⚠'} Web UI npm install failed"

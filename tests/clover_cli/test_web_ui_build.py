@@ -191,6 +191,24 @@ class TestBuildWebUISkipsWhenFresh:
         assert "ui-tui" in cmd and "web" in cmd
         assert kwargs["cwd"] == tmp_path
 
+    @pytest.mark.parametrize("manifests_changed,installs", [(False, 0), (True, 1)])
+    def test_no_second_install_right_after_the_updaters_own(
+        self, tmp_path, monkeypatch, manifests_changed, installs
+    ):
+        web_dir, _ = _make_web_dir(tmp_path)
+        (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+        monkeypatch.delenv("TERMUX_VERSION", raising=False)
+        monkeypatch.setenv("PREFIX", "/usr")
+        done = __import__("subprocess").CompletedProcess([], 0, stdout="", stderr="")
+        with patch("clover_cli.main.PROJECT_ROOT", tmp_path), \
+             patch("clover_cli.main.shutil.which", return_value="/usr/bin/npm"), \
+             patch("clover_cli.update_cmd._npm_lockfile_changed", return_value=manifests_changed), \
+             patch("clover_cli.main._run_npm_install_deterministic", return_value=done) as install, \
+             patch("clover_cli.main._run_with_idle_timeout", return_value=done) as build:
+            assert _build_web_ui(web_dir) is True
+        assert install.call_count == installs
+        assert build.call_count == 1
+
     def test_workspace_root_install_skips_missing_ui_tui(self, tmp_path, monkeypatch):
         """A checkout without the ui-tui workspace must not name it — npm
         fails hard on a --workspace that doesn't exist."""
