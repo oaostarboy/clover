@@ -103,6 +103,10 @@ def spawn_update(
     output_path = home / UPDATE_OUTPUT
     exit_code_path = home / UPDATE_EXIT_CODE
     exit_code_path.unlink(missing_ok=True)
+    try:
+        output_path.unlink(missing_ok=True)  # an earlier update's, shown as this one's until it starts
+    except OSError:
+        pass
     extra = ["--gateway"] if action == "update" else []
     # A process relaunched by an update's hand-off child inherits that child's
     # CLOVER_UPDATE_REEXEC; this updater is a fresh run.
