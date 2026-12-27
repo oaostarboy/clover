@@ -174,17 +174,60 @@ def _current_head(root: Path) -> str | None:
         return None
 
 
+def _home_identity(target, expected_sha=None):
+    """Resolve the worker from this home's PID file, including a replacement."""
+    home = Path(target["home"])
+    try:
+        record = json.loads((home / "gateway.pid").read_text(encoding="utf-8"))
+        pid = int(record["pid"] if isinstance(record, dict) else record)
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    if pid <= 0 or not _pid_alive(pid):
+        return None
+    created = _process_create_time(pid)
+    if pid == target["pid"] and target.get("create_time") is not None:
+        if created is not None and created != target["create_time"]:
+            return None
+    if expected_sha:
+        try:
+            state = json.loads((home / "gateway_state.json").read_text(encoding="utf-8"))
+            if state.get("code_sha") and state["code_sha"] != expected_sha:
+                return None
+        except (OSError, ValueError):
+            pass
+    return pid, created
+
+
+def _restart_missing(data):
+    restarted = False
+    for target in data["gateways"]:
+        if _home_identity(target):
+            continue
+        service = target.get("service")
+        if not service and not target.get("argv"):
+            continue
+        _restart_from_beacon(dict(data, gateways=[], gateway_home=target["home"],
+                                  gateway_argv=target["argv"], supervisor=None,
+                                  windows_services=[service] if service else []))
+        restarted = True
+    return restarted
+
+
 def probe_gateway(root: Path, *, timeout: float = 90, stable_seconds: float = 20,
                   poll: float = POLL_SECONDS, home: Path | None = None,
-                  python: Path | None = None) -> bool:
+                  python: Path | None = None, gateways=None) -> bool:
     """One bounded startup probe: imports and continuously live gateway."""
     deadline = time.monotonic() + timeout
     stable_since = None
     stable_identity = None
     expected_sha = _current_head(root) if home else None
     while True:
-        alive = _gateway_running()
-        if alive and home and expected_sha:
+        if gateways:
+            identity = tuple(_home_identity(g, expected_sha) for g in gateways)
+            alive = all(identity)
+        else:
+            alive = _gateway_running()
+        if not gateways and alive and home and expected_sha:
             try:
                 status = json.loads((home / "gateway_state.json").read_text(encoding="utf-8"))
                 if status.get("code_sha") and status["code_sha"] != expected_sha:
@@ -194,7 +237,8 @@ def probe_gateway(root: Path, *, timeout: float = 90, stable_seconds: float = 20
         imports_ok = (_core_imports_healthy(root, python=python) if python is not None
                       else _core_imports_healthy(root)) if alive else False
         if alive and imports_ok:
-            identity = _gateway_identity()
+            if not gateways:
+                identity = _gateway_identity()
             if stable_since is None or (identity is not None and stable_identity != identity):
                 stable_since = time.monotonic()
                 stable_identity = identity
@@ -255,6 +299,8 @@ def _restart_from_beacon(data: dict[str, Any]) -> None:
     else:
         kwargs["start_new_session"] = True
     kwargs["env"] = {**os.environ, AUTORELAUNCH_ENV: "1"}
+    if data.get("gateway_home"):
+        kwargs["env"]["CLOVER_HOME"] = data["gateway_home"]
     subprocess.Popen(argv, **kwargs)
 
 
@@ -347,7 +393,7 @@ def verify_or_rollback(data: dict[str, Any], beacon: Path, *, timeout: float = 9
     root = Path(data["repo"])
     python = Path(data["venv_python"]) if data.get("venv_python") else None
     if probe_gateway(root, timeout=timeout, stable_seconds=stable_seconds,
-                     home=beacon.parent, python=python):
+                     home=beacon.parent, python=python, gateways=data.get("gateways")):
         return "healthy"
     log_dir = beacon.parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -363,9 +409,12 @@ def verify_or_rollback(data: dict[str, Any], beacon: Path, *, timeout: float = 9
                 raise
             with log.open("a", encoding="utf-8") as handle:
                 handle.write(traceback.format_exc())
-        _restart_from_beacon(data)
+        if data.get("gateways"):
+            _restart_missing(data)
+        else:
+            _restart_from_beacon(data)
         restored = probe_gateway(root, timeout=timeout, stable_seconds=stable_seconds,
-                                 home=beacon.parent, python=python)
+                                 home=beacon.parent, python=python, gateways=data.get("gateways"))
         outcome = "rolled-back" if restored else "rollback-unhealthy"
     except Exception as exc:
         logging.basicConfig(filename=str(log), level=logging.ERROR)
@@ -410,6 +459,7 @@ def write_beacon(argv: list[str], *, clover_home: Optional[Path] = None,
                  pre_pull_sha: str | None = None, repo: str | None = None,
                  pre_update_snapshot_id: str | None = None,
                  windows_services: list[str] | None = None,
+                 gateways: list[dict] | None = None,
                  supervisor: str | None = None,
                  venv_python: str | None = None) -> Path:
     """Record how to restart the gateway, and that the updater is alive.
@@ -419,7 +469,17 @@ def write_beacon(argv: list[str], *, clover_home: Optional[Path] = None,
     """
     path = beacon_path(clover_home)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Resume and rollback refresh the same beacon after the workers are gone.
+    if gateways is None:
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(previous, dict) and _beacon_pid(previous) == os.getpid():
+                gateways = previous.get("gateways")
+                repo = repo or previous.get("repo")
+        except (OSError, ValueError):
+            pass
     payload = {
+        "gateways": gateways or [],
         "updater_pid": os.getpid(),
         "updater_create_time": _process_create_time(os.getpid()),
         "refreshed_at": time.time(),
@@ -498,7 +558,7 @@ def clear_beacon(*, clover_home: Optional[Path] = None) -> None:
     try:
         path = beacon_path(clover_home)
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("pre_pull_sha") and data.get("repo"):
+        if data.get("gateways") or (data.get("pre_pull_sha") and data.get("repo")):
             # The separate watcher must survive normal updater exit as well:
             # the freshly restarted gateway can still crash after atexit.
             return
@@ -678,6 +738,8 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
       "expired"          nothing resolved within the lifetime ceiling
     """
     started = time.monotonic()
+    stable_since = None
+    previous = None
     while True:
         if time.monotonic() - started > WATCHER_MAX_LIFETIME_SECONDS:
             return "expired"
@@ -707,6 +769,28 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
             beacon_stale = age > HUNG_UPDATER_SECONDS
 
         if updater_gone or data.get("ready_for_probe") or (beacon_stale and not data.get("pre_pull_sha")):
+            targets = data.get("gateways")
+            if targets and updater_gone:
+                # A dying worker was still visible eight seconds after the kill.
+                # Re-read the beacon every poll so cancellation and handoff win.
+                identities = tuple(_home_identity(g) for g in targets)
+                if previous != identities:
+                    previous = identities
+                    stable_since = time.monotonic()
+                if time.monotonic() - stable_since < 10:
+                    time.sleep(poll)
+                    continue
+                if not all(identities):
+                    if _relaunch_owned_elsewhere(beacon):
+                        time.sleep(poll)
+                        continue
+                    restarted = _restart_missing(data)
+                    if not data.get("pre_pull_sha") or _current_head(Path(data["repo"])) == data["pre_pull_sha"]:
+                        beacon.unlink(missing_ok=True)
+                        return "restarted" if restarted else "no-argv"
+                elif not data.get("pre_pull_sha"):
+                    beacon.unlink(missing_ok=True)
+                    return "gateway-healthy"
             if data.get("pre_pull_sha") and data.get("repo"):
                 try:
                     head = subprocess.run(
@@ -715,6 +799,12 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
                         stdin=subprocess.DEVNULL,
                     )
                     if head.returncode == 0 and head.stdout.strip() == data["pre_pull_sha"]:
+                        if targets:
+                            if not updater_gone:
+                                time.sleep(poll)
+                                continue
+                            beacon.unlink(missing_ok=True)
+                            return "update-finished"
                         if not _gateway_running() and _relaunch_owned_elsewhere(beacon):
                             # The updater's own relaunch is still starting.
                             time.sleep(poll)

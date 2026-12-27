@@ -7944,11 +7944,12 @@ def _arm_restart_watcher_before_pause() -> bool:
         # Capture the argv of a gateway that is still RUNNING. After the pause
         # the processes are gone, which is why the old ordering had to work
         # from the resume token instead.
-        argv = _m()._gateway_restart_argv_for_running_gateway()
-        if not argv:
+        gateways = []
+        argv = _m()._gateway_restart_argv_for_running_gateway(gateways)
+        if not argv and not any(g["service"] for g in gateways):
             return False
 
-        beacon = _urw.write_beacon(argv)
+        beacon = _urw.write_beacon(argv, gateways=gateways, repo=str(_m().PROJECT_ROOT))
         import shutil as _shutil
         _watch_script = beacon.parent / "logs" / "update_restart_watcher.py"
         _watch_script.parent.mkdir(parents=True, exist_ok=True)
@@ -8008,7 +8009,7 @@ def _gateway_restart_argv_for_resume(token: dict | None) -> list[str]:
     return []
 
 
-def _gateway_restart_argv_for_running_gateway() -> list[str]:
+def _gateway_restart_argv_for_running_gateway(gateways=None) -> list[str]:
     """Capture a restart command line from a gateway that is still running.
 
     The resume-token variant below can only run after the pause, because the
@@ -8028,13 +8029,27 @@ def _gateway_restart_argv_for_running_gateway() -> list[str]:
         return []
 
     try:
-        for proc in find_profile_gateway_processes(strict=True) or []:
+        processes = list(find_profile_gateway_processes(strict=True) or [])
+        services = {}
+        if gateways is not None and processes:
+            from clover_cli.gateway import find_windows_gateway_services
+            from clover_cli.update_restart_watcher import _process_create_time
+            services = {int(s.gateway_pid): str(s.name) for s in
+                        find_windows_gateway_services(profile_processes=processes)}
+        for proc in processes:
             try:
                 argv = list(_capture_gateway_argv(int(proc.pid)) or [])
             except Exception:
+                argv = []
+            if gateways is None:
+                if argv:
+                    return argv
                 continue
-            if argv:
-                return argv
+            gateways.append(dict(home=str(proc.path), pid=int(proc.pid), argv=argv,
+                                 create_time=_process_create_time(proc.pid),
+                                 service=services.get(int(proc.pid))))
+        if gateways:
+            return next((g["argv"] for g in gateways if g["argv"]), [])
     except Exception:
         return []
     return []
@@ -9129,7 +9144,33 @@ def _cmd_update_impl(args, gateway_mode: bool):
             _write_gateway_update_exit_code(desktop_build_ok)
         return
 
+    def finish_update_stash():
+        # Windows keeps the stash intact through both late refusal points.
+        if discard_local_changes:
+            # Non-interactive update + user opted into discarding local
+            # source edits (updates.non_interactive_local_changes:
+            # discard). Throw the stash away instead of re-applying it.
+            _m()._discard_stashed_changes(
+                git_cmd,
+                _m().PROJECT_ROOT,
+                auto_stash_ref,
+            )
+        elif keep_stash:
+            # --keep-stash (desktop updater): the update landed; leave
+            # local edits parked in the stash instead of silently
+            # re-applying them onto the updated code.
+            _m()._park_stashed_changes(auto_stash_ref)
+        else:
+            _m()._restore_stashed_changes(
+                git_cmd,
+                _m().PROJECT_ROOT,
+                auto_stash_ref,
+                prompt_user=prompt_for_restore,
+                input_fn=gw_input_fn,
+            )
+
     def check_windows_holders(*, rollback_to=None, sync_pending=False):
+        nonlocal auto_stash_ref
         if not _m()._is_windows() or getattr(args, "force_venv", False):
             return
         holders = _m()._detect_venv_python_processes()
@@ -9147,6 +9188,26 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 _write_update_incomplete_marker()
                 print(f"✗ Could not restore {rollback_to}. Dependencies unchanged. {result.stderr}")
                 sys.exit(1)
+            if original_checkout:
+                checkout = subprocess.run(
+                    git_cmd + ["checkout", original_checkout], cwd=_m().PROJECT_ROOT,
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                )
+                if checkout.returncode:
+                    print(f"Could not return to {original_checkout}: {checkout.stderr}")
+                    if auto_stash_ref:
+                        _m()._park_stashed_changes(auto_stash_ref)
+                    sys.exit(1)
+            if auto_stash_ref:
+                # The ordinary restore helper hard-resets conflicts. Never let
+                # that discard edits made during this update.
+                dirty = subprocess.run(git_cmd + ["status", "--porcelain"],
+                                       cwd=_m().PROJECT_ROOT, capture_output=True, text=True)
+                if dirty.returncode or dirty.stdout.strip():
+                    _m()._park_stashed_changes(auto_stash_ref)
+                else:
+                    _m()._restore_stashed_changes(git_cmd, _m().PROJECT_ROOT, auto_stash_ref)
+                auto_stash_ref = None
             if sync_pending:
                 _m()._clear_update_incomplete_marker()
                 _clear_fleet_restart_pending_marker()
@@ -9311,7 +9372,15 @@ def _cmd_update_impl(args, gateway_mode: bool):
                     f"(fully merged) — switching back to {branch}..."
                 )
 
+        original_checkout = None
         if not in_place_update and current_branch != branch:
+            if _m()._is_windows():
+                original_checkout = current_branch
+                if current_branch == "HEAD":
+                    original_checkout = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
+                    if not original_checkout:
+                        print("Cannot save detached HEAD for rollback.")
+                        sys.exit(1)
             if current_branch == "HEAD":
                 print(
                     f"  ⚠ Currently on detached HEAD — switching to {branch} "
@@ -9839,29 +9908,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
                         f"  ℹ️  Local changes preserved in stash (ref: {auto_stash_ref})"
                     )
                     print("  Restore manually with: git stash apply")
-                elif discard_local_changes:
-                    # Non-interactive update + user opted into discarding local
-                    # source edits (updates.non_interactive_local_changes:
-                    # discard). Throw the stash away instead of re-applying it.
-                    _m()._discard_stashed_changes(
-                        git_cmd,
-                        _m().PROJECT_ROOT,
-                        auto_stash_ref,
-                    )
-                elif keep_stash:
-                    # --keep-stash (desktop updater): the update landed; leave
-                    # local edits parked in the stash instead of silently
-                    # re-applying them onto the updated code.
-                    _m()._park_stashed_changes(auto_stash_ref)
-                else:
-                    _m()._restore_stashed_changes(
-                        git_cmd,
-                        _m().PROJECT_ROOT,
-                        auto_stash_ref,
-                        prompt_user=prompt_for_restore,
-                        input_fn=gw_input_fn,
-                    )
-
+                elif not _m()._is_windows():
+                    finish_update_stash()
         _invalidate_update_cache()
 
         # Verify HEAD actually moved (issue #79678). ``merge --ff-only``
@@ -9983,6 +10031,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # Bootstrap and uv refresh can take long enough for a new terminal
         # to start. No project dependencies have been touched yet.
         check_windows_holders(rollback_to=pre_pull_sha, sync_pending=True)
+        if _m()._is_windows() and auto_stash_ref is not None:
+            finish_update_stash()
 
         pip_cmd = [sys.executable, "-m", "pip"]
         if not uv_bin:

@@ -156,7 +156,7 @@ def test_windows_handoff_preserves_only_launching_shell(monkeypatch, tmp_path):
     assert [h[0] for h in clover_main._detect_venv_python_processes()] == [5337]
 
 
-@pytest.mark.parametrize("case", ["handoff", "before_pull", "after_pull", "before_install"])
+@pytest.mark.parametrize("case", ["handoff", "before_pull", "after_pull", "before_install", "branch_stash"])
 def test_windows_holder_transaction(case, monkeypatch, tmp_path, capsys):
     from clover_cli import windows_app_pause, managed_uv
 
@@ -164,6 +164,11 @@ def test_windows_holder_transaction(case, monkeypatch, tmp_path, capsys):
     git = _make_head_moved_side_effect()
 
     def run(cmd, **kwargs):
+        if case == "branch_stash":
+            if "--abbrev-ref" in cmd and "main" not in events:
+                return SimpleNamespace(returncode=0, stdout="feature", stderr="")
+            if "checkout" in cmd:
+                events.append(cmd[-1])
         if "fetch" in cmd:
             events.append("fetch")
         if "merge" in cmd:
@@ -174,13 +179,18 @@ def test_windows_holder_transaction(case, monkeypatch, tmp_path, capsys):
 
     def holders():
         trigger = "fetch" if case == "before_pull" else "pull"
-        if case == "before_install":
+        if case in {"before_install", "branch_stash"}:
             trigger = "uv_ready"
         if case != "handoff" and trigger in events:
             return [(5337, "python.exe", "python -m clover_cli.main chat")]
         return []
 
     _patch_update_deps(monkeypatch, tmp_path, run)
+    if case == "branch_stash":
+        monkeypatch.setattr(clover_main, "_assess_parked_branch_switch", lambda *a: (True, ""))
+        monkeypatch.setattr(clover_main, "_stash_local_changes_if_needed", lambda *a: "saved")
+        monkeypatch.setattr(clover_main, "_restore_stashed_changes",
+                            lambda git, cwd, ref, **kw: events.append(ref))
     monkeypatch.setattr(clover_main, "_is_windows", lambda: True)
     monkeypatch.setattr(windows_app_pause, "stop_for_update", lambda: None)
     monkeypatch.setattr(clover_main, "_detect_concurrent_clover_instances", lambda *a: [])
@@ -196,7 +206,10 @@ def test_windows_holder_transaction(case, monkeypatch, tmp_path, capsys):
         clover_main._cmd_update_impl(SimpleNamespace(branch=None, yes=True), gateway_mode=False)
     assert exit_info.value.code == (0 if case == "handoff" else 2)
     assert "fetch" in events
-    if case in {"after_pull", "before_install"}:
+    if case == "branch_stash":
+        assert events[-3:] == [("reset", "--keep", "abc123"), "feature", "saved"]
+        assert events.count("saved") == 1
+    elif case in {"after_pull", "before_install"}:
         assert "pull" in events
         assert events[-1] == ("reset", "--keep", "abc123")
         assert "restored" in capsys.readouterr().out.lower()
