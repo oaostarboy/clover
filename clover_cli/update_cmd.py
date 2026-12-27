@@ -7684,7 +7684,7 @@ def _recover_gateway_restart_after_abort(
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
     else:
         kwargs["start_new_session"] = True
@@ -7943,7 +7943,7 @@ def _arm_restart_watcher_before_pause() -> bool:
         watcher_kwargs: dict = {"close_fds": True}
         if _m()._is_windows():
             watcher_kwargs["creationflags"] = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             )
         else:
@@ -8834,7 +8834,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
                     _watcher_kwargs = {"close_fds": True}
                     if _m()._is_windows():
                         _watcher_kwargs["creationflags"] = (
-                            getattr(subprocess, "DETACHED_PROCESS", 0)
+                            getattr(subprocess, "CREATE_NO_WINDOW", 0)
                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                         )
                     else:
@@ -9620,7 +9620,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
                         _watch_kwargs: dict = {"close_fds": True}
                         if _m()._is_windows():
                             _watch_kwargs["creationflags"] = (
-                                getattr(subprocess, "DETACHED_PROCESS", 0)
+                                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                             )
                         else:

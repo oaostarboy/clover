@@ -267,3 +267,13 @@ def test_the_terminal_asks_when_someone_works(answer, goes, capsys):
 def test_nobody_working_asks_nothing():
     with patch.object(wc, "working_charms", return_value=[]), patch("builtins.input", side_effect=AssertionError):
         assert wc.confirm_update() is True
+
+
+@pytest.mark.parametrize("name", ["update_cmd.py", "update_restart_watcher.py", "update_restart_recovery.py"])
+def test_the_updater_starts_no_python_without_a_console(name):
+    """A venv python.exe started with DETACHED_PROCESS has no console, so the real
+    interpreter it launches opens a visible one on the user's desktop."""
+    from pathlib import Path
+
+    source = (Path(wap.__file__).parent / name).read_text(encoding="utf-8")
+    assert '"DETACHED_PROCESS"' not in source and "subprocess.DETACHED_PROCESS" not in source

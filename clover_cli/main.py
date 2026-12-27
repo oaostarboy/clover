@@ -7485,7 +7485,7 @@ def _relaunch_desktop_after_rebuild() -> bool:
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             )
         else:
