@@ -126,6 +126,84 @@ def _patch_update_deps(monkeypatch, tmp_path, run_side_effect):
     )
 
 
+def test_windows_handoff_preserves_only_launching_shell(monkeypatch, tmp_path):
+    import sys
+    import psutil
+
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    monkeypatch.setattr(clover_main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(clover_main, "_is_windows", lambda: True)
+    monkeypatch.setattr(clover_main, "_venv_scripts_dir", lambda: scripts)
+    shim = str(scripts / "clover.exe")
+    monkeypatch.setattr(sys, "argv", [shim, "update"])
+    (scripts / "python.exe").touch()
+    shell = SimpleNamespace(pid=5336, name=lambda: "cmd.exe", create_time=lambda: 123.5)
+    parents = [shell]
+    monkeypatch.setattr(psutil, "Process", lambda *a: SimpleNamespace(parents=lambda: parents))
+    children = []
+    monkeypatch.setattr(clover_main.subprocess, "Popen", lambda cmd, **kw: children.append(kw))
+    assert clover_main._reexec_dependency_sync_off_windows_shim()
+    parents.clear()  # the shim has exited; psutil no longer sees the shell
+    for key, value in children[0]["env"].items():
+        if key.startswith("CLOVER_UPDATE_"):
+            monkeypatch.setenv(key, value)
+    def processes(attrs):
+        return [SimpleNamespace(info=dict(pid=pid, exe="cmd.exe", name="cmd.exe",
+                                          cmdline=["cmd", "/k", shim, "update"], create_time=birth))
+                for pid, birth in [(5336, 123.5), (5337, 123.5)]]
+    monkeypatch.setattr(psutil, "process_iter", processes)
+    assert [h[0] for h in clover_main._detect_venv_python_processes()] == [5337]
+
+
+@pytest.mark.parametrize("case", ["handoff", "before_pull", "after_pull", "before_install"])
+def test_windows_holder_transaction(case, monkeypatch, tmp_path, capsys):
+    from clover_cli import windows_app_pause, managed_uv
+
+    events = []
+    git = _make_head_moved_side_effect()
+
+    def run(cmd, **kwargs):
+        if "fetch" in cmd:
+            events.append("fetch")
+        if "merge" in cmd:
+            events.append("pull")
+        if "reset" in cmd:
+            events.append(tuple(cmd[-3:]))
+        return git(cmd, **kwargs)
+
+    def holders():
+        trigger = "fetch" if case == "before_pull" else "pull"
+        if case == "before_install":
+            trigger = "uv_ready"
+        if case != "handoff" and trigger in events:
+            return [(5337, "python.exe", "python -m clover_cli.main chat")]
+        return []
+
+    _patch_update_deps(monkeypatch, tmp_path, run)
+    monkeypatch.setattr(clover_main, "_is_windows", lambda: True)
+    monkeypatch.setattr(windows_app_pause, "stop_for_update", lambda: None)
+    monkeypatch.setattr(clover_main, "_detect_concurrent_clover_instances", lambda *a: [])
+    monkeypatch.setattr(clover_main, "_detect_venv_python_processes", holders)
+    monkeypatch.setattr(clover_main, "_detect_self_loaded_native_modules", lambda: [])
+    monkeypatch.setattr(clover_main, "_windows_shim_in_process_chain", lambda: tmp_path / "clover.exe" if case == "handoff" else None)
+    monkeypatch.setattr(clover_main, "_reexec_dependency_sync_off_windows_shim", lambda **kw: case == "handoff")
+    monkeypatch.setattr(managed_uv, "update_managed_uv", lambda **kw: None)
+    monkeypatch.setattr(managed_uv, "ensure_uv", lambda: events.append("uv_ready") or "uv")
+    monkeypatch.setattr(clover_main, "_verify_core_dependencies_installed", lambda *a, **kw: pytest.fail("reached install"))
+    monkeypatch.setattr(clover_main, "_install_python_dependencies_with_optional_fallback", lambda *a, **kw: pytest.fail("reached install"))
+    with pytest.raises(SystemExit) as exit_info:
+        clover_main._cmd_update_impl(SimpleNamespace(branch=None, yes=True), gateway_mode=False)
+    assert exit_info.value.code == (0 if case == "handoff" else 2)
+    assert "fetch" in events
+    if case in {"after_pull", "before_install"}:
+        assert "pull" in events
+        assert events[-1] == ("reset", "--keep", "abc123")
+        assert "restored" in capsys.readouterr().out.lower()
+    else:
+        assert "pull" not in events
+
+
 def test_mocked_update_retains_gateway_discovery(monkeypatch, tmp_path):
     """A simulated pull must retain the fixture's no-live-gateway boundary."""
     import sys

@@ -9545,9 +9545,22 @@ def _reexec_dependency_sync_off_windows_shim(*, action: str = "update") -> bool:
     cmd = [str(python_exe), "-m", "clover_cli.main", *sys.argv[1:]]
     if python_exe.is_file():
         try:
+            # Once the shim exits, parents() in the child can no longer
+            # reach cmd /k. Preserve only the nearest shell's identity.
+            child_env = {**os.environ, _UPDATE_REEXEC_ENV: "1"}
+            child_env.pop("CLOVER_UPDATE_LAUNCH_SHELL", None)
+            try:
+                import psutil
+
+                for parent in psutil.Process().parents():
+                    if parent.name().lower() in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
+                        child_env["CLOVER_UPDATE_LAUNCH_SHELL"] = f"{parent.pid}:{parent.create_time()}"
+                        break
+            except Exception:
+                logger.debug("Could not identify launch shell", exc_info=True)
             child = subprocess.Popen(
                 cmd,
-                env={**os.environ, _UPDATE_REEXEC_ENV: "1"},
+                env=child_env,
                 stdin=subprocess.DEVNULL,
             )
             global _UPDATE_HANDED_OFF_TO
@@ -9565,7 +9578,9 @@ def _reexec_dependency_sync_off_windows_shim(*, action: str = "update") -> bool:
                 from clover_cli import windows_app_pause
 
                 windows_app_pause.hand_off(_UPDATE_HANDED_OFF_TO)
-            if action == "repair":
+            if action == "before_pull":
+                print("→ Windows: continuing the update under the venv Python before pulling code.")
+            elif action == "repair":
                 print("Windows: finishing the repair under the venv Python…", flush=True)
             else:
                 print(

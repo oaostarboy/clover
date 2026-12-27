@@ -5452,7 +5452,13 @@ def _detect_venv_python_processes(
 
     matches: list[tuple[int, str, str]] = []
     try:
-        proc_iter = psutil.process_iter(["pid", "exe", "name", "cmdline", "cwd"])
+        launch_shell = os.environ.get("CLOVER_UPDATE_LAUNCH_SHELL") if os.environ.get(
+            _m()._UPDATE_REEXEC_ENV
+        ) == "1" else None
+        attrs = ["pid", "exe", "name", "cmdline", "cwd"]
+        if launch_shell:
+            attrs.append("create_time")
+        proc_iter = psutil.process_iter(attrs)
     except Exception:
         return []
     for proc in proc_iter:
@@ -5463,6 +5469,9 @@ def _detect_venv_python_processes(
         pid = info.get("pid")
         exe = info.get("exe")
         if not exe or pid is None or int(pid) in skip:
+            continue
+        if (launch_shell and Path(exe).name.lower() in {"cmd.exe", "powershell.exe", "pwsh.exe"}
+                and launch_shell == f"{pid}:{info.get('create_time')}"):
             continue
         try:
             exe_norm = str(Path(exe).resolve()).lower()
@@ -5656,7 +5665,12 @@ def _abort_dependency_sync_if_self_locked(gateway_resume=None) -> None:
             _m()._resume_windows_gateways_after_update(gateway_resume)
         sys.exit(2)
 
-    if _m()._reexec_dependency_sync_off_windows_shim():
+    _handoff_update_shim(gateway_resume)
+
+
+def _handoff_update_shim(gateway_resume, *, before_pull=False):
+    kwargs = {"action": "before_pull"} if before_pull else {}
+    if _m()._reexec_dependency_sync_off_windows_shim(**kwargs):
         if gateway_resume is not None:
             # The child finishes the install and relaunches the gateways. It
             # must be the ONLY relauncher: a gateway started here would hold
@@ -9115,6 +9129,33 @@ def _cmd_update_impl(args, gateway_mode: bool):
             _write_gateway_update_exit_code(desktop_build_ok)
         return
 
+    def check_windows_holders(*, rollback_to=None, sync_pending=False):
+        if not _m()._is_windows() or getattr(args, "force_venv", False):
+            return
+        holders = _m()._detect_venv_python_processes()
+        if not holders:
+            return
+        print(_format_venv_python_holders_message(holders))
+        _record_update_refusal_holders(holders)
+        if rollback_to:
+            # Never overwrite local edits made while the update was running.
+            result = subprocess.run(
+                git_cmd + ["reset", "--keep", rollback_to], cwd=_m().PROJECT_ROOT,
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            )
+            if result.returncode:
+                _write_update_incomplete_marker()
+                print(f"✗ Could not restore {rollback_to}. Dependencies unchanged. {result.stderr}")
+                sys.exit(1)
+            if sync_pending:
+                _m()._clear_update_incomplete_marker()
+                _clear_fleet_restart_pending_marker()
+                _m()._clear_bytecode_cache(_m().PROJECT_ROOT)
+                _m()._record_bytecode_fingerprint()
+            print(f"✓ Restored previous code ({rollback_to[:10]}). Dependencies unchanged.")
+        _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+        sys.exit(2)
+
     # Fetch and pull
     try:
 
@@ -9145,6 +9186,21 @@ def _cmd_update_impl(args, gateway_mode: bool):
         if fetch_result.returncode != 0:
             _print_fetch_failure(fetch_result.stderr)
             sys.exit(1)
+
+        # Fetch can take minutes. Recheck before even stashing or changing
+        # branches. Let the child own both the pull and the install so its
+        # own admission checks cannot refuse an already-applied update.
+        check_windows_holders()
+        if (_m()._is_windows() and os.environ.get(_m()._UPDATE_REEXEC_ENV) != "1"
+                and _m()._windows_shim_in_process_chain() is not None):
+            incoming = subprocess.run(
+                git_cmd + ["rev-list", "-1", f"HEAD..origin/{branch}"],
+                cwd=_m().PROJECT_ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            )
+            if incoming.returncode or incoming.stdout.strip():
+                _handoff_update_shim(_windows_gateway_resume, before_pull=True)
+                print("✗ Could not release the Windows launcher. Code and dependencies unchanged.")
+                sys.exit(2)
 
         # Get current branch (returns literal "HEAD" when detached)
         result = subprocess.run(
@@ -9585,6 +9641,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # every user who ran ``clover update`` for the 7 minutes between
         # the bad commit and the fix landing).
         pre_pull_sha = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
+        if _m()._is_windows() and not pre_pull_sha:
+            print("✗ Cannot identify the rollback commit. Update stopped before pulling.")
+            sys.exit(2)
         if pre_pull_sha:
             try:
                 from clover_cli import update_receipt as _receipt
@@ -9769,6 +9828,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
                     print(f"    cd {_m().PROJECT_ROOT} && git reflog && git reset --hard <prev-sha>")
                 sys.exit(1)
 
+            check_windows_holders(rollback_to=pre_pull_sha)
             update_succeeded = True
         finally:
             if auto_stash_ref is not None:
@@ -9920,6 +9980,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
         update_managed_uv(skip_delivery_guard=True)
 
         uv_bin = ensure_uv()
+        # Bootstrap and uv refresh can take long enough for a new terminal
+        # to start. No project dependencies have been touched yet.
+        check_windows_holders(rollback_to=pre_pull_sha, sync_pending=True)
 
         pip_cmd = [sys.executable, "-m", "pip"]
         if not uv_bin:
