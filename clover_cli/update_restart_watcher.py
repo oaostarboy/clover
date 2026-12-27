@@ -200,16 +200,25 @@ def _home_identity(target, expected_sha=None):
 
 def _restart_missing(data):
     restarted = False
+    failures = []
     for target in data["gateways"]:
         if _home_identity(target):
             continue
         service = target.get("service")
         if not service and not target.get("argv"):
             continue
-        _restart_from_beacon(dict(data, gateways=[], gateway_home=target["home"],
-                                  gateway_argv=target["argv"], supervisor=None,
-                                  windows_services=[service] if service else []))
+        try:
+            _restart_from_beacon(dict(data, gateways=[], gateway_home=target["home"],
+                                      gateway_argv=target.get("argv"), supervisor=None,
+                                      windows_services=[service] if service else []))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if os.name != "nt":
+                raise
+            failures.append(str(exc))
+            continue
         restarted = True
+    if os.name == "nt" and (failures or not all(_running_worker(g) for g in data["gateways"])):
+        raise RuntimeError("; ".join(failures) or "Gateway fleet incomplete")
     return restarted
 
 
@@ -250,6 +259,55 @@ def probe_gateway(root: Path, *, timeout: float = 90, stable_seconds: float = 20
         if time.monotonic() >= deadline:
             return False
         time.sleep(min(max(poll, 0.01), max(0, deadline - time.monotonic())))
+
+
+def _running_worker(target):
+    identity = _home_identity(target)
+    if not identity:
+        return None
+    try:
+        state = json.loads((Path(target["home"]) / "gateway_state.json").read_text(encoding="utf-8"))
+        if state.get("pid") == identity[0] and state.get("gateway_state") == "running":
+            return identity
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _start_windows_worker(home, argv, kwargs):
+    # The venv launcher waits on the worker. Its PID is NOT gateway.pid.
+    target = dict(home=home, pid=0)
+    log = Path(home) / "logs/update-restart.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab", buffering=0) as errors:
+        for attempt in range(3):
+            child = None
+            if not _home_identity(target):
+                try:
+                    child = subprocess.Popen(argv, stderr=errors, stdout=subprocess.DEVNULL, **kwargs)
+                except OSError as exc:
+                    errors.write(f"Launch failed: {exc}\n".encode())
+                    time.sleep(1)
+                    continue
+            deadline = time.monotonic() + 90
+            previous = None
+            since = time.monotonic()
+            while time.monotonic() < deadline:
+                identity = _running_worker(target)
+                if not identity and child is not None and child.poll() is not None:
+                    errors.write(f"Attempt {attempt + 1}: launcher exited {child.poll()}\n".encode())
+                    time.sleep(2)
+                    break
+                if identity != previous:
+                    previous, since = identity, time.monotonic()
+                if identity and time.monotonic() - since >= 10:
+                    return
+                time.sleep(1)
+            else:
+                # A live, slow launcher may still acquire this home. Never race it.
+                errors.write(b"Timed out waiting for a stable gateway worker.\n")
+                break
+    raise RuntimeError(f"Gateway restart unconfirmed; see {log}")
 
 
 def _windows_python(data):
@@ -329,6 +387,7 @@ def _restart_from_beacon(data: dict[str, Any]) -> None:
         argv = spec["argv"]
         kwargs["cwd"] = spec["cwd"]
         kwargs["env"].update(spec["env"])
+        return _start_windows_worker(home, argv, kwargs)
     subprocess.Popen(argv, **kwargs)
 
 
@@ -761,6 +820,25 @@ def _gateway_running() -> bool:
     return False
 
 
+def _finish_restart(beacon, outcome):
+    beacon.unlink(missing_ok=True)
+    return outcome
+
+
+def _restart_failed(beacon):
+    logs = beacon.parent / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / "update-restart.log").open("a", encoding="utf-8") as handle:
+        handle.write(traceback.format_exc())
+    return _finish_restart(beacon, "restart-failed")
+
+
+def _legacy_running(data):
+    if os.name == "nt" and data.get("gateway_argv"):
+        return bool(_running_worker(dict(home=data["gateway_home"], pid=0)))
+    return _gateway_running()
+
+
 def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
     """Watch one beacon. Returns what happened, for the log and the tests.
 
@@ -822,10 +900,14 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
                     if _relaunch_owned_elsewhere(beacon):
                         time.sleep(poll)
                         continue
-                    restarted = _restart_missing(data)
+                    try:
+                        restarted = _restart_missing(data)
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        if os.name != "nt":
+                            raise
+                        return _restart_failed(beacon)
                     if not data.get("pre_pull_sha") or _current_head(Path(data["repo"])) == data["pre_pull_sha"]:
-                        beacon.unlink(missing_ok=True)
-                        return "restarted" if restarted else "no-argv"
+                        return _finish_restart(beacon, "restarted" if restarted else "no-argv")
                 elif not data.get("pre_pull_sha"):
                     beacon.unlink(missing_ok=True)
                     return "gateway-healthy"
@@ -843,12 +925,19 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
                                 continue
                             beacon.unlink(missing_ok=True)
                             return "update-finished"
-                        if not _gateway_running() and _relaunch_owned_elsewhere(beacon):
+                        if not _legacy_running(data) and _relaunch_owned_elsewhere(beacon):
                             # The updater's own relaunch is still starting.
                             time.sleep(poll)
                             continue
-                        if not _gateway_running() and (data.get("gateway_argv") or data.get("windows_services") or data.get("supervisor")):
-                            _restart_from_beacon(data)
+                        if not _legacy_running(data) and (data.get("gateway_argv") or data.get("windows_services") or data.get("supervisor")):
+                            try:
+                                _restart_from_beacon(data)
+                            except (OSError, RuntimeError, subprocess.SubprocessError):
+                                if os.name != "nt":
+                                    raise
+                                return _restart_failed(beacon)
+                            if os.name == "nt":
+                                return _finish_restart(beacon, "restarted")
                         beacon.unlink(missing_ok=True)
                         return "update-finished"
                     result = verify_or_rollback(data, beacon)
@@ -873,7 +962,7 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
                     return "rollback-failed"
             # Give the updater's own atexit restart a moment to win the race.
             time.sleep(poll)
-            if _gateway_running():
+            if _legacy_running(data):
                 return "gateway-healthy"
             if _relaunch_owned_elsewhere(beacon):
                 # One owner per relaunch: the updater already relaunched and
@@ -885,12 +974,13 @@ def watch(beacon: Path, *, poll: float = POLL_SECONDS) -> str:
             if not argv:
                 return "no-argv"
 
-            _restart_from_beacon(data)
             try:
-                beacon.unlink()
-            except Exception:
-                pass
-            return "restarted"
+                _restart_from_beacon(data)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                if os.name != "nt":
+                    raise
+                return _restart_failed(beacon)
+            return _finish_restart(beacon, "restarted")
 
         time.sleep(poll)
 

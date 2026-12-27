@@ -83,3 +83,39 @@ def test_posix_replays_original_command(win, monkeypatch, platform):
     args, kw = win.launches[0]
     assert args == win.argv and kw["start_new_session"]
     assert "creationflags" not in kw and kw["cwd"] is None
+
+
+@pytest.mark.parametrize("fleet", [True, False])
+def test_exiting_child_retries_then_reports_failure(win, monkeypatch, fleet):
+    def failed(args, **kw):
+        win.launches.append(args)
+        if "stderr" in kw:
+            kw["stderr"].write(b"ModuleNotFoundError")
+        return SimpleNamespace(poll=lambda: 1)
+
+    monkeypatch.setattr(watcher.subprocess, "Popen", failed)
+    if fleet:
+        win.data["gateways"] = [dict(home=str(win.home), pid=2, argv=win.argv)]
+    win.beacon.write_text(json.dumps(win.data))
+    assert watcher.watch(win.beacon, poll=1) == "restart-failed"
+    assert 1 < len(win.launches) <= 3
+    assert "ModuleNotFoundError" in (win.home / "logs/update-restart.log").read_text()
+
+
+@pytest.mark.parametrize("stuck", [True, False])
+def test_waits_for_one_slow_child_and_stable_worker(win, monkeypatch, stuck):
+    def launch(args, **kw):
+        win.launches.append(args)
+        return SimpleNamespace(poll=lambda: None)
+
+    def advance(seconds):
+        win.now += seconds
+        if not stuck and win.now >= 30:
+            running(win.home, 101 if win.now < 36 else 102)
+
+    monkeypatch.setattr(watcher.subprocess, "Popen", launch)
+    monkeypatch.setattr(watcher.time, "sleep", advance)
+    win.beacon.write_text(json.dumps(win.data))
+    outcome = watcher.watch(win.beacon, poll=1)
+    assert outcome == ("restart-failed" if stuck else "restarted")
+    assert len(win.launches) == 1 and 46 <= win.now < 150
