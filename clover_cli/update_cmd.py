@@ -11683,6 +11683,20 @@ def _cmd_update_impl(args, gateway_mode: bool):
         try:
             from clover_cli.update_receipt import finalize_update_receipt
 
+            # A Windows shim can hand off before the pull. Installer failures
+            # exit before this point; check the resulting environment and the
+            # actual resume token only after fleet reconciliation.
+            if _m()._is_windows() and os.environ.get(_m()._UPDATE_REEXEC_ENV) == "1":
+                from clover_cli.update_receipt import record_windows_continuation_result
+
+                core_ok, _ = _venv_core_imports_healthy()
+                record_windows_continuation_result(
+                    healthy=bool(core_ok and import_ok and lazy_ok
+                                 and not gateway_fleet_restart_incomplete
+                                 and not failed_or_stale_units),
+                    token=_windows_gateway_resume,
+                )
+
             _receipt_path = finalize_update_receipt(
                 "partial" if gateway_fleet_restart_incomplete else "success",
                 fleet=_fleet_snapshot,

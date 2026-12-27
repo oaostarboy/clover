@@ -232,6 +232,57 @@ def test_mocked_update_retains_gateway_discovery(monkeypatch, tmp_path):
     assert discovery(exclude_pids=set(), all_profiles=True) == []
 
 
+@pytest.mark.parametrize("case", ["healthy", "install", "imports", "gateway"])
+def test_windows_incoming_receipt(case, monkeypatch, tmp_path):
+    import os
+    import subprocess
+    from clover_cli import update_cmd, update_receipt as receipt, windows_app_pause
+
+    # The continuation normally exits the entire process after writing its receipt.
+    monkeypatch.setattr(os, "_exit", lambda code: None)
+
+    _patch_update_deps(monkeypatch, tmp_path, _make_head_moved_side_effect())
+    monkeypatch.setenv(clover_main._UPDATE_REEXEC_ENV, "1")
+    monkeypatch.setattr(clover_main, "_is_windows", lambda: True)
+    monkeypatch.setattr(windows_app_pause, "stop_for_update", lambda: None)
+    monkeypatch.setattr(clover_main, "_detect_venv_python_processes", lambda: [])
+    monkeypatch.setattr(update_cmd, "_editable_install_is_current", lambda *a, **kw: False)
+    monkeypatch.setattr(update_cmd, "_venv_core_imports_healthy", lambda: (case != "imports", ""))
+    monkeypatch.setattr(update_cmd, "_validate_critical_modules_import", lambda *a: (True, "", ""))
+    monkeypatch.setattr(clover_main, "_refresh_active_lazy_features", lambda *a, **kw: True)
+    events = []
+    token = {"resume_needed": True}
+    monkeypatch.setattr(clover_main, "_adopt_handed_off_gateway_resume", lambda _: (token, True))
+    begin = receipt.begin_update_receipt
+
+    def adopt():
+        begin()
+        receipt._current.data["windows_dependency_handoff"] = {"state": "adopted", "resume_expected": True}
+
+    def install(*args, **kwargs):
+        events.append("install")
+        if case == "install":
+            raise subprocess.CalledProcessError(1, ["pip", "install"])
+
+    def resume(value):
+        events.append("resume")
+        value["resume_needed"] = case == "gateway"
+
+    monkeypatch.setattr(receipt, "begin_update_receipt", adopt)
+    monkeypatch.setattr(clover_main, "_install_python_dependencies_with_optional_fallback", install)
+    monkeypatch.setattr(clover_main, "_resume_windows_gateways_after_update", resume)
+    try:
+        clover_main.cmd_update(SimpleNamespace(branch=None, yes=True, force=False, force_venv=False))
+    except SystemExit as exc:
+        assert case != "healthy" and exc.code != 0
+    assert events[0] == "install"
+    result = receipt.read_latest_receipt()
+    assert (result["outcome"] == "success") == (case == "healthy")
+    if case != "install":
+        assert "resume" in events
+        assert result["windows_dependency_handoff"]["state"] == ("completed" if case == "healthy" else "incomplete")
+
+
 def test_update_success_when_head_moves(monkeypatch, tmp_path, capsys):
     """When the pull advances HEAD, the update proceeds normally."""
     args = SimpleNamespace(branch=None, yes=False, force=False, force_venv=False)
