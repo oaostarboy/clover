@@ -1085,11 +1085,9 @@ def restart_registered_host(ctx: SwapContext, root: Path) -> Optional[str]:
             argv = _split_command(cmd)
             if ctx.command_log is not None:
                 ctx.command_log.append(["start-host", *argv])
-            from clover_cli.windows_app_pause import app_env
-            flags = 0x00000008 | 0x00000200 | 0x08000000 if sys.platform == "win32" else 0
-            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, cwd=str(Path(argv[0]).parent), creationflags=flags,
-                             env=app_env(ctx))
+            from clover_cli.windows_app_pause import _spawn, app_env
+            # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            _spawn(argv, cwd=str(Path(argv[0]).parent), env=app_env(ctx), flags=0x08000208)
             return "windows-run-key"
         if os_ == "linux":
             r = _run(ctx, ["systemctl", "--user", "cat", HOST_SYSTEMD_UNIT], capture_output=True,
@@ -1118,9 +1116,7 @@ def launch_and_confirm(ctx: SwapContext, exe: Path) -> tuple[bool, str]:
     started = time.time()
     kw: dict = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     env=env, cwd=str(exe.parent))
-    if sys.platform == "win32":
-        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
-    else:
+    if sys.platform != "win32":
         kw["start_new_session"] = True
     args = [str(exe)]
     if (sys.platform.startswith("linux") and env.get("INVOCATION_ID")
@@ -1131,7 +1127,12 @@ def launch_and_confirm(ctx: SwapContext, exe: Path) -> tuple[bool, str]:
                 f"--unit=clover-desktop-{int(started)}", *args]
     if ctx.command_log is not None:
         ctx.command_log.append(args)
-    proc = subprocess.Popen(args, **kw)
+    if sys.platform == "win32":
+        from clover_cli.windows_app_pause import _spawn
+        # resume() leaves a running app alone, so this start must outlive the updater.
+        proc = _spawn(args, cwd=kw["cwd"], env=env)
+    else:
+        proc = subprocess.Popen(args, **kw)
     if ctx.on_launch:
         ctx.on_launch(proc)
     host = window = False
