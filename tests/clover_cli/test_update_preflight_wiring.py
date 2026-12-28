@@ -134,7 +134,7 @@ def test_cli_block_exits_2_before_any_update_step_and_changes_nothing(isolated, 
     assert exc.value.code == pf.PREFLIGHT_EXIT_BLOCKED == 2
     assert cli == [], "the updater body ran despite a pre-check block"
     assert "Update not started" in out and "parked_branch_dirty" in out
-    assert "fix/local-work" in out and "--skip-preflight" in out
+    assert "fix/local-work" in out and "--skip-preflight" not in out
     assert _tree_digest(install) == before
 
 

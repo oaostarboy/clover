@@ -15,6 +15,14 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.2 | Clover C2.3.2 | 2026-12-27
+
+- /update now says in the chat how it ended, and it works from any charm's chat.
+- Windows: updating works while Clover is open, and your charms come back afterwards.
+- Collab: delete a room, or give it a name and a look. Joining a room says clearly what went wrong.
+- Collab: a friend's code runs on your computer only after your OK, and it can't see your other files.
+- Collab: your charm keeps its own face and color in a room.
+
 ## 2.3.1 | Clover C2.3.1 | 2026-12-26
 
 - Clover Windwaker now works on Linux (X11): a charm can work in the window you're in. Off until you turn it on.

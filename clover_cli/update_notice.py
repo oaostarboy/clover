@@ -153,7 +153,7 @@ class Ending:
     def reached(self) -> bool:
         """Ask repeatedly. The exit code alone is not the end: the updater writes it
         before it restarts the gateways, and corrects it when that fails."""
-        from clover_cli.update_restart_watcher import verification_pending
+        from clover_cli.update_restart_watcher import verification_expired, verification_pending
 
         if updater_alive(self.home):
             self._gone_since = None
@@ -165,16 +165,16 @@ class Ending:
         gone = now - self._gone_since
         if not self._exit_file().exists() and gone < (EXIT_CODE_GRACE if self._has_output() else START_GRACE):
             return False
-        return not verification_pending(self.home) or gone >= VERIFY_MAX
+        return not verification_pending(self.home) or verification_expired(gone, VERIFY_MAX)
 
 
 def ended_long_ago(home: Path, note: dict) -> bool:
     """One look, for a message that must not wait: the update is over for certain."""
-    from clover_cli.update_restart_watcher import verification_pending
+    from clover_cli.update_restart_watcher import verification_expired, verification_pending
 
     if updater_alive(home) or time.time() - note["at"] < START_GRACE:
         return False
-    return not verification_pending(home) or time.time() - note["at"] >= VERIFY_MAX
+    return not verification_pending(home) or verification_expired(time.time() - note["at"], VERIFY_MAX)
 
 
 # ── what to say ────────────────────────────────────────────────────────────
@@ -233,6 +233,8 @@ def result_text(home: Path, note: dict) -> str:
     finished = receipt.get("outcome") not in (None, "", "running")
     killed = code is None or (code != 0 and not finished and "✗" not in output and not _gateway_failed(output))
 
+    if output.startswith("The update didn't finish. ") and "gateway" in output and not rolled_back:
+        return output.strip()
     if code == 0 and not rolled_back:
         if version and version != note.get("version"):
             return f"Clover is updated to {now}."

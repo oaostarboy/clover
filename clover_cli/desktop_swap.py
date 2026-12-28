@@ -699,7 +699,8 @@ def stop_launched(procs: list) -> None:
 
 
 def _graphical_env(ctx: SwapContext) -> Optional[dict]:
-    env = dict(ctx.env)
+    from clover_cli.windows_app_pause import app_env
+    env = app_env(ctx)
     if _os(ctx) != "linux" or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
         return env
     # /update from the gateway runs as a systemd user service; the session
@@ -1084,9 +1085,11 @@ def restart_registered_host(ctx: SwapContext, root: Path) -> Optional[str]:
             argv = _split_command(cmd)
             if ctx.command_log is not None:
                 ctx.command_log.append(["start-host", *argv])
+            from clover_cli.windows_app_pause import app_env
             flags = 0x00000008 | 0x00000200 | 0x08000000 if sys.platform == "win32" else 0
             subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, cwd=str(Path(argv[0]).parent), creationflags=flags)
+                             stderr=subprocess.DEVNULL, cwd=str(Path(argv[0]).parent), creationflags=flags,
+                             env=app_env(ctx))
             return "windows-run-key"
         if os_ == "linux":
             r = _run(ctx, ["systemctl", "--user", "cat", HOST_SYSTEMD_UNIT], capture_output=True,
