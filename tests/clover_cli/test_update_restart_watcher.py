@@ -50,6 +50,64 @@ def _beacon(home: Path, *, pid: int, argv: list[str], age: float = 0.0) -> Path:
     return p
 
 
+@pytest.mark.parametrize("draining", [False, True], ids=["live_sibling", "shutdown_234709"])
+def test_killed_update_checks_each_home(home, monkeypatch, draining):
+    from types import SimpleNamespace
+
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    (home / "gateway.pid").write_text('{"pid": 101}')
+    (other / "gateway.pid").write_text('{"pid": 202}')
+    beacon = _beacon(home, pid=999999, argv=["first"])
+    data = json.loads(beacon.read_text())
+    data["gateways"] = [dict(home=str(home), pid=101, argv=["first"]),
+                        dict(home=str(other), pid=202, argv=["second"])]
+    beacon.write_text(json.dumps(data))
+    # 23:47:01: the updater is gone. 23:47:09: shutdown completes.
+    clock = [1]
+    monkeypatch.setattr(urw, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+
+    def alive(pid):
+        return pid == 101 or (pid == 202 and draining and clock[0] < 9)
+
+    monkeypatch.setattr(urw, "_pid_alive", alive)
+    monkeypatch.setattr(urw, "_process_create_time", lambda pid: 1 if alive(pid) else None)
+    monkeypatch.setattr(urw, "_gateway_running", lambda: True)
+    launches = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: launches.append(
+        (argv, kw["env"]["CLOVER_HOME"])))
+    assert urw.watch(beacon, poll=1) == "restarted"
+    assert launches == [(["second"], str(other))]
+    if draining:
+        assert clock[0] >= 9
+
+
+def test_replacement_pid_restarts_stability_window(home, monkeypatch):
+    from types import SimpleNamespace
+
+    target = dict(home=str(home), pid=101, argv=["first"])
+    beacon = urw.write_beacon(["first"], gateways=[target])
+    urw.write_beacon(["first"], repo=str(home), pre_pull_sha="old")
+    assert json.loads(beacon.read_text())["gateways"] == [target]
+    clock = [0]
+    def advance(seconds):
+        clock[0] += seconds
+        if clock[0] == 8:
+            (home / "gateway.pid").write_text('{"pid": 303}')
+
+    (home / "gateway.pid").write_text('{"pid": 101}')
+    monkeypatch.setattr(urw, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=advance))
+    monkeypatch.setattr(urw, "_pid_alive", lambda pid: pid in (101, 303))
+    monkeypatch.setattr(urw, "_process_create_time", lambda pid: 1)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="old"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("duplicate"))
+    assert urw.watch(beacon, poll=1) == "update-finished"
+    assert clock[0] >= 18
+
+
 class TestTheDeathsThatDefeatedAtexit:
     """A killed updater must still result in a running gateway."""
 

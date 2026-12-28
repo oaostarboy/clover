@@ -6500,6 +6500,16 @@ def _build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
         lock_file.close()
 
 
+def _web_deps_just_installed(npm_cwd: Path) -> bool:
+    """The updater's record says these exact manifests are installed, toolchain included."""
+    if npm_cwd != PROJECT_ROOT or _is_termux_startup_environment():
+        return False
+    from clover_cli.update_cmd import _npm_lockfile_changed
+    from clover_constants import get_default_clover_root
+
+    return not _npm_lockfile_changed(get_default_clover_root())
+
+
 def _do_build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
     """Build the web UI frontend if npm is available.
 
@@ -6591,7 +6601,12 @@ def _do_build_web_ui(web_dir: Path, *, fatal: bool = False) -> bool:
             env=build_env,
         )
 
-    r1 = _install_web_deps(silent=True)
+    # `clover update` has just installed this same closure: a second `npm ci`
+    # would delete node_modules and unpack it all again, minutes on Windows.
+    if _web_deps_just_installed(npm_cwd):
+        r1 = subprocess.CompletedProcess([npm], 0)
+    else:
+        r1 = _install_web_deps(silent=True)
     if r1.returncode != 0:
         _say(
             f"  {'✗' if fatal else '⚠'} Web UI npm install failed"
@@ -7485,7 +7500,7 @@ def _relaunch_desktop_after_rebuild() -> bool:
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             )
         else:
@@ -9530,9 +9545,22 @@ def _reexec_dependency_sync_off_windows_shim(*, action: str = "update") -> bool:
     cmd = [str(python_exe), "-m", "clover_cli.main", *sys.argv[1:]]
     if python_exe.is_file():
         try:
+            # Once the shim exits, parents() in the child can no longer
+            # reach cmd /k. Preserve only the nearest shell's identity.
+            child_env = {**os.environ, _UPDATE_REEXEC_ENV: "1"}
+            child_env.pop("CLOVER_UPDATE_LAUNCH_SHELL", None)
+            try:
+                import psutil
+
+                for parent in psutil.Process().parents():
+                    if parent.name().lower() in {"cmd.exe", "powershell.exe", "pwsh.exe"}:
+                        child_env["CLOVER_UPDATE_LAUNCH_SHELL"] = f"{parent.pid}:{parent.create_time()}"
+                        break
+            except Exception:
+                logger.debug("Could not identify launch shell", exc_info=True)
             child = subprocess.Popen(
                 cmd,
-                env={**os.environ, _UPDATE_REEXEC_ENV: "1"},
+                env=child_env,
                 stdin=subprocess.DEVNULL,
             )
             global _UPDATE_HANDED_OFF_TO
@@ -9547,7 +9575,12 @@ def _reexec_dependency_sync_off_windows_shim(*, action: str = "update") -> bool:
                 except Exception as exc:
                     logger.debug("Could not hand the restart beacon to %s: %s",
                                  _UPDATE_HANDED_OFF_TO, exc)
-            if action == "repair":
+                from clover_cli import windows_app_pause
+
+                windows_app_pause.hand_off(_UPDATE_HANDED_OFF_TO)
+            if action == "before_pull":
+                print("→ Windows: continuing the update under the venv Python before pulling code.")
+            elif action == "repair":
                 print("Windows: finishing the repair under the venv Python…", flush=True)
             else:
                 print(
@@ -11087,6 +11120,11 @@ def cmd_update(args):
             _pf_report = _preflight.gate_cli_update(args, gateway_mode=gateway_mode)
             if _pf_report is not None and _pf_report.blocked:
                 sys.exit(_preflight.PREFLIGHT_EXIT_BLOCKED)
+            if not gateway_mode and not getattr(args, "yes", False):
+                from clover_cli.working_charms import confirm_update
+
+                if not confirm_update():
+                    sys.exit(0)
         _self()._cmd_update_impl(args, gateway_mode=gateway_mode)
     except SystemExit as _update_exit:
         # Receipt boundary (#91283 review): the impl has many early
@@ -11131,6 +11169,10 @@ def cmd_update(args):
             warn_if_receipt_lost()
         except Exception:
             pass
+        # Windows: the desktop app this run closed opens again, whatever happened.
+        from clover_cli import windows_app_pause
+
+        windows_app_pause.resume()
         _update_lock.release()
         _finalize_update_output(_update_io_state)
         # The detached watcher owns post-restart verification. In direct CLI

@@ -57,6 +57,16 @@ def _suppress_concurrent_clover_gate(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nobody_is_working(monkeypatch):
+    """``clover update`` asks the desktop app's host who is working; never the developer's real one."""
+    import importlib
+
+    # Not the package attribute: the updater's own module purge can leave that one stale.
+    module = importlib.import_module("clover_cli.working_charms")
+    monkeypatch.setattr(module, "working_charms", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_real_fresh_cleanup_child(request, monkeypatch):
     """Never spawn the real fresh-process cleanup from unrelated update tests.
 

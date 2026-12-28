@@ -103,6 +103,10 @@ def spawn_update(
     output_path = home / UPDATE_OUTPUT
     exit_code_path = home / UPDATE_EXIT_CODE
     exit_code_path.unlink(missing_ok=True)
+    try:
+        output_path.unlink(missing_ok=True)  # an earlier update's, shown as this one's until it starts
+    except OSError:
+        pass
     extra = ["--gateway"] if action == "update" else []
     # A process relaunched by an update's hand-off child inherits that child's
     # CLOVER_UPDATE_REEXEC; this updater is a fresh run.
@@ -120,10 +124,11 @@ def spawn_update(
             output_path = sys.argv[1]
             exit_code_path = sys.argv[2]
             cmd = sys.argv[3:]
+            hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             env = dict(os.environ)
             env["PYTHONUNBUFFERED"] = "1"
             with open(output_path, "wb") as f:
-                proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
+                proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, creationflags=hidden)
                 rc = proc.wait(timeout=3600)
             with open(exit_code_path, "w", encoding="utf-8") as f:
                 f.write(str(rc))
@@ -133,6 +138,15 @@ def spawn_update(
             sys.executable, "-c", helper, str(output_path), str(exit_code_path),
             sys.executable, "-m", "clover_cli.main", action, *extra,
         ]
+        # The update stops the desktop app's host, and with it every charm's job.
+        from clover_cli.windows_app_pause import in_app_chat
+
+        if in_app_chat():
+            from clover_cli._subprocess_compat import spawn_outside_job
+
+            if spawn_outside_job(argv, spawn_env):
+                return None
+            # Started below, the updater sees it can't outlive the app and says so.
         try:
             subprocess.Popen(
                 argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

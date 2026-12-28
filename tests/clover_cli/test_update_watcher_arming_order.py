@@ -59,7 +59,7 @@ class TestWatcherArmedBeforeStop:
         monkeypatch.setattr("clover_cli.main._is_windows", lambda: True)
         monkeypatch.setattr(
             "clover_cli.main._gateway_restart_argv_for_running_gateway",
-            lambda: ["clover", "gateway", "run"],
+            lambda gateways: ["clover", "gateway", "run"],
         )
         monkeypatch.setattr(
             "subprocess.Popen", lambda *a, **kw: type("P", (), {"pid": 1234})()

@@ -37,6 +37,7 @@ from typing import Mapping, Sequence
 __all__ = [
     "IS_WINDOWS",
     "resolve_node_command",
+    "spawn_outside_job",
     "split_command_line",
     "suppress_platform_ver_console",
     "windows_detach_flags",
@@ -302,6 +303,53 @@ def suppress_platform_ver_console() -> None:
     except Exception:
         # Purely cosmetic hardening — never let it break startup.
         pass
+
+
+# What a program started by Windows itself can't know about its caller. Names only,
+# and none that hold a key: these values are visible in the process list.
+_OUTSIDE_JOB_ENV = (
+    "CLOVER_HOME", "PATH", "PYTHONPATH", "PYTHONUTF8", "HOME", "USERPROFILE",
+    "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+)
+_OUTSIDE_JOB_BOOT = (
+    "import base64,json,os,subprocess,sys;"
+    "e,a=json.loads(base64.b64decode(sys.argv[1]));os.environ.update(e);"
+    "subprocess.Popen(a,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,"
+    "stderr=subprocess.DEVNULL,creationflags=0x08000200)"
+)
+_OUTSIDE_JOB_PS = (
+    "$ErrorActionPreference='Stop';"
+    "$s=New-CimInstance -CimClass (Get-CimClass Win32_ProcessStartup) -ClientOnly -Property @{ShowWindow=[uint16]0};"
+    "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+    "@{CommandLine=$env:CLOVER_SPAWN_CMD;CurrentDirectory=$env:CLOVER_SPAWN_CWD;ProcessStartupInformation=$s};"
+    "exit $r.ReturnValue"
+)
+
+
+def spawn_outside_job(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Windows: start ``argv`` hidden and outside this process's job object.
+
+    A job without ``JOB_OBJECT_LIMIT_BREAKAWAY_OK`` keeps every child, and ends
+    them all when its owner goes. Windows' own process service (WMI) starts a
+    program that belongs to no such job. True once Windows accepted the start.
+    """
+    if not IS_WINDOWS:
+        return False
+    import base64
+    import json
+
+    kept = {k: v for k, v in env.items() if k.upper() in _OUTSIDE_JOB_ENV}
+    packed = base64.b64encode(json.dumps([kept, list(argv)]).encode()).decode()
+    line = subprocess.list2cmdline([sys.executable, "-c", _OUTSIDE_JOB_BOOT, packed])
+    try:
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _OUTSIDE_JOB_PS],
+            env={**env, "CLOVER_SPAWN_CMD": line, "CLOVER_SPAWN_CWD": os.getcwd()},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+            creationflags=_CREATE_NO_WINDOW,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def windows_detach_popen_kwargs() -> dict:

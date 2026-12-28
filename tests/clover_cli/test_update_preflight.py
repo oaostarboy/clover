@@ -675,12 +675,12 @@ _WARN = pf.PreflightCheck("local_changes", pf.WARN, "Note sentence.")
 _OK = pf.PreflightCheck("git_checkout", pf.OK, "Fine.")
 
 
-def test_cli_block_message_has_reason_fix_code_and_skip_hint():
+def test_cli_block_message_has_reason_fix_and_code_without_a_way_around_it():
     text = pf.format_cli_block(_report(_OK, _WARN, _BLOCK))
     assert text.startswith("✗ Update not started")
     assert "Nothing was changed" in text
     assert "Reason sentence." in text and "Fix: Run: fix it" in text and "parked_branch_dirty" in text
-    assert "--skip-preflight" in text
+    assert "skip" not in text
     assert "Fine." not in text and "Note sentence." not in text
 
 

@@ -55,9 +55,16 @@ def test_rollback_message_never_leaks_traceback():
 def test_windows_service_rollback_uses_existing_restore_path(monkeypatch, tmp_path):
     calls = []
     from types import SimpleNamespace
-    monkeypatch.setattr(watcher, "os", SimpleNamespace(name="nt"))
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(watcher, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(watcher, "time", SimpleNamespace(
+        monotonic=lambda: clock.now,
+        sleep=lambda seconds: setattr(clock, "now", clock.now + seconds)))
     monkeypatch.setattr(watcher.subprocess, "run", lambda args, **kw: calls.append(args))
-    watcher._restart_from_beacon({"repo": str(tmp_path), "windows_services": ["clover-gateway"]})
+    monkeypatch.setattr(watcher, "_running_worker", lambda target: (101, 42) if calls and clock.now >= 2 else None)
+    watcher._restart_from_beacon({"repo": str(tmp_path), "gateway_home": str(tmp_path),
+                                  "windows_services": ["clover-gateway"]})
+    assert clock.now >= 12
     assert "_restore_windows_gateway_service" in calls[0][2]
     assert calls[0][-1] == "clover-gateway"
 
