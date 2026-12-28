@@ -7684,8 +7684,9 @@ def _recover_gateway_restart_after_abort(
             return _all_failed()
         command = scoped
 
+    # input= is the child's stdin; subprocess.run refuses stdin= next to it.
+    payload = json.dumps({"profiles": profiles, "supervisors": candidates})
     kwargs = {
-        "input": json.dumps({"profiles": profiles, "supervisors": candidates}),
         "capture_output": True,
         "text": True,
         "encoding": "utf-8",
@@ -7693,7 +7694,6 @@ def _recover_gateway_restart_after_abort(
         "check": False,
         "env": env,
         "timeout": max(120, 30 + 90 * len(profiles)),
-        "stdin": subprocess.DEVNULL,
     }
     if sys.platform == "win32":
         kwargs["creationflags"] = (
@@ -7704,7 +7704,7 @@ def _recover_gateway_restart_after_abort(
         kwargs["start_new_session"] = True
 
     try:
-        result = subprocess.run(command, **kwargs)
+        result = subprocess.run(command, input=payload, **kwargs)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("Fresh gateway restart recovery failed: %s", exc)
         return _all_failed()
@@ -9202,7 +9202,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 # The ordinary restore helper hard-resets conflicts. Never let
                 # that discard edits made during this update.
                 dirty = subprocess.run(git_cmd + ["status", "--porcelain"],
-                                       cwd=_m().PROJECT_ROOT, capture_output=True, text=True)
+                                       cwd=_m().PROJECT_ROOT, capture_output=True, text=True,
+                                       stdin=subprocess.DEVNULL)
                 if dirty.returncode or dirty.stdout.strip():
                     _m()._park_stashed_changes(auto_stash_ref)
                 else:

@@ -96,6 +96,25 @@ def test_abort_recovery_hands_managed_profiles_to_a_fresh_process(monkeypatch):
     assert kwargs["env"]["CLOVER_UPDATE_RESTART_RECOVERY"] == "1"
 
 
+def test_abort_recovery_really_starts_the_fresh_process(monkeypatch):
+    """The arguments must work with a real subprocess.run: it refuses input= together
+    with stdin=, which a stand-in for it never notices."""
+    real_run = subprocess.run
+    child = (
+        "import json, sys; p = json.load(sys.stdin)['profiles']; "
+        "print(json.dumps({'verified': p, 'relaunch_attempted': [], 'failed': []}))"
+    )
+    monkeypatch.setattr(
+        update_cmd.subprocess, "run",
+        lambda argv, **kwargs: real_run([sys.executable, "-c", child], **kwargs),
+    )
+    plan = SimpleNamespace(runtimes=[_runtime("default", "systemd")])
+
+    result = update_cmd._recover_gateway_restart_after_abort(plan, gateway_mode=False)
+    assert result["verified"] == ["default"]
+    assert result["failed"] == []
+
+
 def test_abort_recovery_does_not_claim_success_when_fresh_process_fails(monkeypatch):
     monkeypatch.setattr(
         update_cmd.subprocess,
