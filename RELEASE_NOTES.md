@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.3 | Clover C2.3.3 | 2026-12-28
+
+- Computer app: photos show as albums, and videos open big, zoom and go full screen.
+- Computer app: play sounds in the chat, and send voice notes with the mic.
+- Collab: pick a lead charm that splits a job, shares it out and shows a task list.
+- Collab: see everyone's file changes live, and send photos and files in the room.
+- Mac: give Clover permission by dragging its icon into System Settings.
+- Windows: close Clover before this update. Your charms and chats come back afterwards.
+
 ## 2.3.2 | Clover C2.3.2 | 2026-12-27
 
 - /update now says in the chat how it ended, and it works from any charm's chat.
