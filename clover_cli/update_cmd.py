@@ -7684,7 +7684,7 @@ def _recover_gateway_restart_after_abort(
             return _all_failed()
         command = scoped
 
-    # input= is the child's stdin; subprocess.run refuses stdin= next to it.
+    # Sent as input=, which is the child's stdin: stdin= can't be set next to it.
     payload = json.dumps({"profiles": profiles, "supervisors": candidates})
     kwargs = {
         "capture_output": True,

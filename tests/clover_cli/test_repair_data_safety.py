@@ -98,8 +98,7 @@ _ALLOWED_DELETES = {
     },
     "update_restart_watcher.py": {
         "path.unlink()",  # validated restart/health beacon in watcher cleanup
-        "beacon.unlink()",  # restart beacon
-        "beacon.unlink(missing_ok=True)",  # restart beacon
+        "beacon.unlink(missing_ok=True)",  # restart beacon, only in _clear_owned
     },
     "repair_cmd.py": set(),  # repair NEVER deletes user data, including sidecars
 }
@@ -125,6 +124,4 @@ def test_update_and_repair_delete_calls_are_allowlisted():
                              "prompt_path.unlink(missing_ok=True)": 1,
                              # 2nd: the adopt step's temp index dir
                              "shutil.rmtree(tmp_dir, ignore_errors=True)": 1})
-        elif filename == "update_restart_watcher.py":
-            expected.update({"beacon.unlink(missing_ok=True)": 2})
         assert seen == expected, f"Deletion count changed in {filename}: {seen - expected}"
