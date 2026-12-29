@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.5 | Clover C2.3.5 | 2026-12-29
+
+- Computer app: charms have a new fluffy look, and they blink and move while they rest.
+- Computer app: a soft glow in your charm's color when you type and while it works.
+- Computer app: search now finds words in your recent messages, not only names.
+- Computer app: the typing dots no longer show up in the wrong chat.
+- Computer app: pages shared in a group chat open, and group tasks say whose they are.
+- Windows: close Clover before this update. If it doesn't open by itself, open it from the Start menu.
+
 ## 2.3.4 | Clover C2.3.4 | 2026-12-28
 
 - Computer app: replies and quotes now tell the charm which message you mean.
