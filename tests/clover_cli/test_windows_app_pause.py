@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -295,3 +295,35 @@ def test_precheck_waits_for_a_short_helper_but_not_for_a_real_blocker(busy_looks
     with patch.object(pf, "_windows_locks_now", side_effect=now), patch.object(pf, "_LOCK_RECHECK_SECONDS", 0):
         assert any(c.status == pf.BLOCK for c in pf.check_windows_locks()) is refused
     assert len(looks) == min(busy_looks + 1, 3)
+
+
+@pytest.mark.parametrize("start", ["app", "host"])
+@pytest.mark.parametrize("job_allows_breakaway", [True, False])
+def test_the_swaps_own_starts_leave_the_updaters_job(tmp_path, start, job_allows_breakaway):
+    """resume() keeps an app that already runs, so the swap's start must break away too."""
+    from clover_cli import desktop_swap as ds
+
+    root = tmp_path / "Clover Desktop"
+    exe = root / "Clover.exe"
+    ctx = ds.SwapContext.__new__(ds.SwapContext)
+    ctx.platform_key, ctx.command_log, ctx.on_launch = "windows-x64", None, None
+    ctx.registry_reader = lambda name: f'"{root / "clover-hostw.exe"}" serve'
+    ctx.confirm_timeout, ctx.host_port = 0.0, 1
+    seen = []
+
+    def popen(argv, **kw):
+        seen.append(kw["creationflags"])
+        if kw["creationflags"] & wap._BREAKAWAY and not job_allows_breakaway:
+            raise OSError("access denied")
+        return MagicMock(**{"poll.return_value": None})
+
+    # Only the modules under test see "Windows"; patching os.name globally breaks pathlib.
+    with patch.object(wap, "os", SimpleNamespace(name="nt")), patch.object(ds.sys, "platform", "win32"), \
+            patch.object(wap, "app_env", return_value={}), patch.object(ds, "_graphical_env", return_value={}), \
+            patch.object(wap.subprocess, "Popen", popen):
+        if start == "app":
+            ds.launch_and_confirm(ctx, exe)
+        else:
+            assert ds.restart_registered_host(ctx, root) == "windows-run-key"
+    base = 0x208 if start == "app" else 0x08000208
+    assert seen == [base | wap._BREAKAWAY] + ([] if job_allows_breakaway else [base])

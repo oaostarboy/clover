@@ -468,16 +468,16 @@ def _running_exes() -> list[str]:
     return out
 
 
-def _spawn(argv: list[str], *, cwd: str, env: Optional[dict] = None, flags: int = _DETACHED) -> None:
+def _spawn(argv: list[str], *, cwd: str, env: Optional[dict] = None, flags: int = _DETACHED) -> subprocess.Popen:
+    """Start outside the caller's job object, so it isn't ended with the updater."""
     kw: dict[str, Any] = {"cwd": cwd, "env": env, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                           "stderr": subprocess.DEVNULL, "close_fds": True}
     if os.name != "nt":
-        subprocess.Popen(argv, **kw)
-        return
+        return subprocess.Popen(argv, **kw)
     try:
-        subprocess.Popen(argv, creationflags=flags | _BREAKAWAY, **kw)
-    except OSError:
-        subprocess.Popen(argv, creationflags=flags, **kw)
+        return subprocess.Popen(argv, creationflags=flags | _BREAKAWAY, **kw)
+    except OSError:  # a job that forbids breaking away
+        return subprocess.Popen(argv, creationflags=flags, **kw)
 
 
 def _host_up(port: int) -> bool:

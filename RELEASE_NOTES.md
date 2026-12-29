@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.4 | Clover C2.3.4 | 2026-12-28
+
+- Computer app: replies and quotes now tell the charm which message you mean.
+- Computer app: older messages load as you scroll up.
+- Computer app: a message that didn't send says so, with Resend and Delete.
+- Computer app: PDFs show their first page. Word and Excel do too on a Mac.
+- Computer app: unread badges, and a right-click menu and shortcuts that work.
+- Windows: close Clover before this update. If it doesn't open by itself, open it from the Start menu.
+
 ## 2.3.3 | Clover C2.3.3 | 2026-12-28
 
 - Computer app: photos show as albums, and videos open big, zoom and go full screen.
