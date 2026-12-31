@@ -204,6 +204,8 @@ class SessionState:
     # latter). In memory only: after a restart /undo reports the prompt.
     typed_commands: Dict[str, str] = field(default_factory=dict)
     busy_mode: str = "steer"
+    # Messages the running turn took (``acp_adapter.steering``): client id, words.
+    steers: List[Any] = field(default_factory=list)
 
 
 class SessionManager:

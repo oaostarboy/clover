@@ -88,6 +88,7 @@ from acp_adapter.events import (
 )
 from acp_adapter.permissions import make_approval_callback
 from acp_adapter.provenance import session_provenance_meta
+from acp_adapter.steering import STEER_METHOD, steer_turn, take_unread
 from acp_adapter.stop_helper import STOP_HELPER_METHOD, stop_helper
 from acp_adapter.session import SessionManager, SessionState, _expand_acp_enabled_toolsets
 from acp_adapter.tools import build_tool_complete, build_tool_start
@@ -1657,6 +1658,8 @@ class CloverACPAgent(acp.Agent):
                 ),
             ),
             auth_methods=auth_methods,
+            # A message can join the running turn (``acp_adapter.steering``).
+            field_meta=None if no_tools_mode() else {"steering": {"supported": True}},
         )
 
     def _start_completion_watcher(self) -> None:
@@ -1690,6 +1693,10 @@ class CloverACPAgent(acp.Agent):
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Extension requests; ``clover/stop_helper`` arrives as ``_clover/stop_helper``."""
+        if method == STEER_METHOD and not no_tools_mode():
+            session_id = params.get("sessionId")
+            running = self.session_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+            return steer_turn(running, params)
         if method != STOP_HELPER_METHOD:
             raise acp.RequestError.method_not_found(f"_{method}")
         session_id, subagent_id = params.get("sessionId"), params.get("subagentId")
@@ -2464,6 +2471,7 @@ class CloverACPAgent(acp.Agent):
                 self._turns_started[session_id] = turn_number
                 claimed.update(state=state, turn=turn_number)
                 state.current_prompt_text = user_text or "[Image attachment]"
+                state.steers = []
 
         if redirected:
             if self._conn:
@@ -2769,6 +2777,7 @@ class CloverACPAgent(acp.Agent):
         # calls can acquire the session. Queued turns are intentionally run as
         # normal follow-up user prompts, preserving role alternation and history.
         with state.runtime_lock:
+            unread_steers = take_unread(state, result)
             state.is_running = False
             state.current_prompt_text = ""
             # A Stop after the agent's own cleanup stopped this turn, not the next.
@@ -2868,7 +2877,9 @@ class CloverACPAgent(acp.Agent):
         await self._send_usage_update(state)
 
         stop_reason = "cancelled" if cancelled else "end_turn"
-        return PromptResponse(stop_reason=stop_reason, usage=usage)
+        # Not after a Stop: that dropped them with the turn.
+        meta = {"clover": {"unreadSteers": unread_steers}} if unread_steers and not cancelled else None
+        return PromptResponse(stop_reason=stop_reason, usage=usage, field_meta=meta)
 
     # ---- Slash commands (headless) -------------------------------------------
 
