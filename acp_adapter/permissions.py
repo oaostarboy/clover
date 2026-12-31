@@ -117,7 +117,7 @@ def make_approval_callback(
     request_permission_fn: Callable,
     loop: asyncio.AbstractEventLoop,
     session_id: str,
-    timeout: float = 60.0,
+    timeout: float | None = None,
 ) -> Callable[..., str]:
     """
     Return a Clover-compatible approval callback that bridges to ACP.
@@ -130,7 +130,7 @@ def make_approval_callback(
         request_permission_fn: The ACP connection's ``request_permission`` coroutine.
         loop: The event loop on which the ACP connection lives.
         session_id: Current ACP session id.
-        timeout: Seconds to wait for a response before auto-denying.
+        timeout: Seconds to wait for a response before auto-denying; ``approvals.timeout`` when not given.
     """
 
     def _callback(
@@ -143,6 +143,7 @@ def make_approval_callback(
         **_: object,
     ) -> str:
         from agent.async_utils import safe_schedule_threadsafe
+        from tools.approval import _get_approval_timeout
 
         options = _build_permission_options(
             allow_permanent=allow_permanent,
@@ -164,11 +165,12 @@ def make_approval_callback(
         if future is None:
             return "deny"
 
+        wait = _get_approval_timeout() if timeout is None else timeout
         try:
-            response = future.result(timeout=timeout)
+            response = future.result(timeout=wait)
         except FutureTimeout:
             future.cancel()
-            logger.warning("Permission request timed out after %ss", timeout)
+            logger.warning("Permission request timed out after %ss", wait)
             # Distinct from an explicit deny: the client never answered.
             # tools.approval callers report this as "timed out without user
             # response" instead of a user denial.
