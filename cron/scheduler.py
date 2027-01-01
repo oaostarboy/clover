@@ -6922,7 +6922,11 @@ def _run_check_or_job(
                 agent.tools = [tool for tool in agent.tools
                                if tool.get("function", {}).get("name") in _flow_readers]
                 agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
-                prompt = (flow_local.prompt(_local_rows) if _local_prepare else
+                if _local_prepare:
+                    _fresh_rows = flow_local.claim(_flow_db, _flow[0], _local_rows)
+                    if not _fresh_rows:
+                        return True, SILENT_MARKER, SILENT_MARKER, None
+                prompt = (flow_local.prompt(_fresh_rows) if _local_prepare else
                           flow_pipeline.extraction_prompt(_flow_events, _flow_readers))
 
         _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -7055,7 +7059,7 @@ def _run_check_or_job(
             flow_pipeline.ingest_authorized(_flow_home, _flow_cfg, _flow[0], _read_evidence, _observed_at)
             _flow_events = flow_pipeline.pending(_flow_home, _flow, _observed_at)
             if _local_prepare:
-                _local_proposal = flow_local.candidate(final_response_text, _local_rows)
+                _local_proposal = flow_local.candidate(final_response_text, _fresh_rows)
                 if _local_proposal is not None or final_response_text == 'null':
                     flow_local.remember(_flow_db, _flow[0], _local_rows, _local_proposal)
             _observations = (_flow_events if _local_prepare else

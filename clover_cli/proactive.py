@@ -202,6 +202,14 @@ def _persist(raw: dict, updated: dict) -> str:
     return "Saved; applies next turn/operation."
 
 
+def _followthrough_enabled(root: dict) -> bool:
+    from clover_cli.proactive_checkin import followthrough_settings
+    from clover_constants import get_clover_home
+    from cron.flow_pipeline import private_defaults
+    effective = private_defaults(get_clover_home(), {'proactive': root})
+    return followthrough_settings(effective['proactive'])['enabled']
+
+
 def _choices(root: dict) -> dict:
     settings = load_settings({"proactive": root})
     sugg = root.get("suggestions", {})
@@ -213,8 +221,7 @@ def _choices(root: dict) -> dict:
             "timing": timing, "cooldown": settings.suggestions_cooldown_seconds,
             "cap": settings.suggestions_max_per_session, "audit": settings.compaction_audit_enabled,
             "skill-drafts": settings.procedures_enabled,
-            "followthrough": root.get("followthrough", {}).get("enabled", True) is True
-                             and root.get("checkin", {}).get("enabled", True) is True}
+            "followthrough": _followthrough_enabled(root)}
 
 
 def _describe(root: dict) -> str:
