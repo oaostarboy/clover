@@ -108,5 +108,5 @@ def test_candidate_rejects_unknown_sources_and_action_fields():
     import json
     rows = [dict(source_id='known', seq=1, at=100, kind='user', text='unfinished goal')]
     base = dict(summary='Reason', preview='Prepared work', source_ids=['known'])
-    assert flow_local.candidate(json.dumps({**base, 'source_ids': ['unknown']}), rows) is None
-    assert flow_local.candidate(json.dumps({**base, 'action': 'send'}), rows) is None
+    assert flow_local.candidate(json.dumps({**base, 'source_ids': ['unknown']}), rows, {'known'}) is None
+    assert flow_local.candidate(json.dumps({**base, 'action': 'send'}), rows, {'known'}) is None
