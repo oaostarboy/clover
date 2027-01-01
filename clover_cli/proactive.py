@@ -227,9 +227,9 @@ def _choices(root: dict) -> dict:
 def _describe(root: dict) -> str:
     c = _choices(root)
     onoff = lambda value: "On" if value else "Off"
-    return (f"Work recall: {onoff(c['recall'])}; suggestions: {onoff(c['suggestions'])} "
-            f"({c['timing'] or 'not chosen'}, {c['cooldown']}s cooldown, {c['cap']}/session); "
-            f"summary audit: {onoff(c['audit'])}; skill drafts: {onoff(c['skill-drafts'])}; "
+    return (f"Recall: {onoff(c['recall'])}; suggestions: {onoff(c['suggestions'])} "
+            f"({c['timing'] or 'not chosen'}, {c['cooldown']}s gap, {c['cap']}/session); "
+            f"audit: {onoff(c['audit'])}; skill drafts: {onoff(c['skill-drafts'])}; "
             f"follow-through: {onoff(c['followthrough'])}.")
 
 

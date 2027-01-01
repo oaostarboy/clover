@@ -64,7 +64,7 @@ async def test_all_native_feature_pages_and_advanced_cost_guides_keep_compact_ke
     await r._handle_message(event('/proactive customize'))
     current = a._send_message_with_thread_fallback.call_args.kwargs
     assert len(current['text']) < 180
-    assert [len(row) for row in current['reply_markup'].inline_keyboard] == [2, 2, 2, 2, 2]
+    assert [len(row) for row in current['reply_markup'].inline_keyboard] == [2, 2, 2, 2, 2, 1]
 
     async def choose(label):
         nonlocal current
@@ -78,7 +78,8 @@ async def test_all_native_feature_pages_and_advanced_cost_guides_keep_compact_ke
         return current
 
     for label, snippet in [('🧠 Recall · Off', 'lexical'), ('💡 Suggestions · Off', 'No extra model'),
-                           ('📚 Skill drafts · Off', 'not coordinated'), ('🧾 Context checks · Off', 'opaque')]:
+                           ('📚 Skill drafts · Off', 'not coordinated'), ('🧾 Context checks · Off', 'opaque'),
+                           ('Follow-through · Off', 'separate approval')]:
         await choose(label)
         assert snippet in current['text']
         await choose('On')
