@@ -279,7 +279,7 @@ def test_output_is_capped_and_single_attempt(tmp_path, monkeypatch):
     assert agent.max_tokens == 1500
     assert agent._api_max_retries == 1
     assert agent._max_length_continuations == 1
-    assert agent.reasoning_config == {'enabled': False}
+    assert agent.reasoning_config == {'enabled': True, 'effort': 'low'}  # some models reject 'disabled'
 
 
 def test_prompt_has_trimmed_replies_and_plain_text(tmp_path, monkeypatch):
@@ -301,3 +301,19 @@ def test_taking_back_the_message_removes_its_card(tmp_path, monkeypatch):
     with sqlite3.connect(h.db) as conn:
         conn.execute("DELETE FROM flow_local_input WHERE source_id='user:1'")
     assert h.live() == {}
+
+
+def test_active_hours_follow_the_computers_zone_when_none_is_set(monkeypatch):
+    from datetime import datetime, timezone
+    from cron import checkin_gate
+
+    monkeypatch.setenv('TZ', 'Etc/GMT+5')  # UTC-5
+    time.tzset()
+    monkeypatch.setattr(checkin_gate, 'resolve_tz', lambda name='': None)
+    at = lambda hour: datetime(2027, 1, 1, hour, tzinfo=timezone.utc)
+    try:
+        assert checkin_gate.evaluate({}, at(21), [])[0]      # 16:00 here
+        assert not checkin_gate.evaluate({}, at(10), [])[0]  # 05:00 here
+    finally:
+        monkeypatch.undo()
+        time.tzset()

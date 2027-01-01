@@ -6941,9 +6941,10 @@ def _run_check_or_job(
                     _now = time.time()
                     flow_local.record_call(_flow_db, _flow[0], _now)
                     _live_cards = flow_local.live_cards(_flow_db, _flow[0], _now)
-                    # One short answer, one request: no thinking, retries or continuations to pay for.
+                    # One short answer, one request: little thinking, no retries or continuations to pay for.
+                    # Not {"enabled": False}: some models answer 400 to disabled thinking.
                     agent.max_tokens = flow_local.MAX_OUTPUT_TOKENS
-                    agent.reasoning_config = {"enabled": False}
+                    agent.reasoning_config = {"enabled": True, "effort": "low"}
                     agent._api_max_retries = 1
                     agent._max_length_continuations = 1
                 prompt = (flow_local.prompt(
