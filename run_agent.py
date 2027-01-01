@@ -3561,6 +3561,7 @@ class AIAgent:
         intentionally cancels a model request to rebuild that same logical
         turn. Public hard-stop paths keep the default and clear everything.
         """
+        was_interrupted = bool(getattr(self, "_interrupt_requested", False))
         _redirect_lock = getattr(self, "_pending_redirect_lock", None)
         if _redirect_lock is not None:
             with _redirect_lock:
@@ -3604,9 +3605,10 @@ class AIAgent:
         # A hard interrupt supersedes any pending /steer — the steer was
         # meant for the agent's next tool-call iteration, which will no
         # longer happen. Drop it instead of surprising the user with a
-        # late injection on the post-interrupt turn.
+        # late injection on the post-interrupt turn. Without an interrupt this is
+        # a turn's ordinary end: a steer that landed meanwhile stays pending.
         _steer_lock = getattr(self, "_pending_steer_lock", None)
-        if _steer_lock is not None:
+        if _steer_lock is not None and was_interrupted:
             with _steer_lock:
                 self._pending_steer = None
         return True
