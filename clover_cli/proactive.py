@@ -21,6 +21,7 @@ RECOMMENDED = {
                     "cooldown_seconds": 3600, "max_per_session": 1},
     "compaction_audit": {"enabled": True},
     "procedures": {"enabled": False},
+    "followthrough": {"enabled": True},
 }
 PRESET_SUMMARY = (
     "First On: work recall/corrections, after-reply suggestions (3600s cooldown, "
@@ -29,7 +30,7 @@ PRESET_SUMMARY = (
 HELP = (
     PROACTIVE_ACTIONS + "\n"
     "/proactive recall on|off; suggestions on|off; timing after_reply|never; "
-    "frequency hourly|daily; audit on|off; skill-drafts on|off.\n"
+    "frequency hourly|daily; audit on|off; skill-drafts on|off; followthrough on|off.\n"
     "/proactive recommended — select the whole preset (keeps master On/Off).\n"
     "Text choices save immediately. Bot Customize uses Save/Cancel. "
     "/proactive advanced — monitoring, costs, scope and availability. "
@@ -141,6 +142,7 @@ def advanced_info(name: str, root: dict) -> str:
 
 
 FIELDS = {"recall": ("recall", "enabled"), "suggestions": ("suggestions", "enabled"),
+          "followthrough": ("followthrough", "enabled"),
           "timing": ("suggestions", "preferred_timing"),
           "audit": ("compaction_audit", "enabled"),
           "skill-drafts": ("procedures", "enabled")}
@@ -210,7 +212,9 @@ def _choices(root: dict) -> dict:
     return {"recall": settings.recall_enabled, "suggestions": settings.suggestions_enabled,
             "timing": timing, "cooldown": settings.suggestions_cooldown_seconds,
             "cap": settings.suggestions_max_per_session, "audit": settings.compaction_audit_enabled,
-            "skill-drafts": settings.procedures_enabled}
+            "skill-drafts": settings.procedures_enabled,
+            "followthrough": root.get("followthrough", {}).get("enabled", True) is True
+                             and root.get("checkin", {}).get("enabled", True) is True}
 
 
 def _describe(root: dict) -> str:
@@ -218,7 +222,8 @@ def _describe(root: dict) -> str:
     onoff = lambda value: "On" if value else "Off"
     return (f"Work recall: {onoff(c['recall'])}; suggestions: {onoff(c['suggestions'])} "
             f"({c['timing'] or 'not chosen'}, {c['cooldown']}s cooldown, {c['cap']}/session); "
-            f"summary audit: {onoff(c['audit'])}; skill drafts: {onoff(c['skill-drafts'])}.")
+            f"summary audit: {onoff(c['audit'])}; skill drafts: {onoff(c['skill-drafts'])}; "
+            f"follow-through: {onoff(c['followthrough'])}.")
 
 
 @dataclass
@@ -261,10 +266,12 @@ class ProactiveDraft:
     def render(self, view: str = "basic") -> str:
         c = _choices(self.root)
         labels = {"recall": "🧠 Recall", "suggestions": "💡 Suggestions",
-                  "audit": "🧾 Context checks", "skill-drafts": "📚 Skill drafts"}
+                  "audit": "🧾 Context checks", "skill-drafts": "📚 Skill drafts",
+                  "followthrough": "Follow-through"}
         descriptions = {
             "recall": "Carry scoped unfinished work and corrections into relevant context. Bounded lexical recall can miss rephrasing.",
             "suggestions": "Offer useful local next steps after a reply. No extra model call or permission to act. Timing, cooldown and session cap still apply.",
+            "followthrough": "Allow private previews when permitted work changes. Uses check-in quiet hours, pause and limits. Sending or changing anything still requires separate approval. /proactive checkin status shows the timing controls.",
             "audit": "Keep bounded evidence through supported text-summary compaction. No model repair; opaque provider compaction is not audited.",
             "skill-drafts": "Optional verified local-audit drafts go to /skills pending for approval. Ordinary skill creation stays independent; matching ordinary skills is not coordinated yet. Review for overlap.",
         }
@@ -290,7 +297,7 @@ class ProactiveDraft:
 
     def choices(self, view: str = "basic") -> list[dict]:
         c = _choices(self.root)
-        if view in {"recall", "suggestions", "audit", "skill-drafts"}:
+        if view in {"recall", "suggestions", "audit", "skill-drafts", "followthrough"}:
             entries = [(f"{view} on", "On"), (f"{view} off", "Off")]
         elif view == "timing":
             entries = [("timing after_reply", "After replies"), ("timing never", "Never suggest")]
@@ -307,7 +314,8 @@ class ProactiveDraft:
         else:
             entries = [("view " + k, f"{label} · {'On' if c[k] else 'Off'}") for k, label in
                        [("recall", "🧠 Recall"), ("suggestions", "💡 Suggestions"),
-                        ("skill-drafts", "📚 Skill drafts"), ("audit", "🧾 Context checks")]]
+                        ("skill-drafts", "📚 Skill drafts"), ("audit", "🧾 Context checks"),
+                        ("followthrough", "Follow-through")]]
             entries += [("view timing", "🕓 Timing · " + {"after_reply": "After reply", "never": "Never"}.get(c['timing'], "Not set")),
                         ("view frequency", "⏱ Frequency · Set"),
                         ("view advanced", "⚙️ Advanced / costs"),
