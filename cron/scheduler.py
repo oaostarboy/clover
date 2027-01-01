@@ -5716,6 +5716,11 @@ def _checkin_voice_prompt(job: dict, cfg: Optional[dict]) -> Optional[str]:
     return "\n\n".join(parts) or None
 
 
+def checkin_tz(settings):
+    from cron import checkin_gate
+    return checkin_gate.resolve_tz(str(settings.get("timezone") or ""))
+
+
 def run_job(job, **kwargs):
     if job.get("checkin_role") != "check" and "followthrough_wake" not in job:
         return _run_check_or_job(job, **kwargs)
@@ -6222,6 +6227,7 @@ def _run_check_or_job(
     _cron_session_var = _VAR_MAP["CLOVER_CRON_SESSION"]
     _cron_session_token = None
     _checkin_ro_token = None
+    _unanswered = None  # claimed chat records whose model call has not answered yet
     _non_dispatcher_token = None
     _session_db = None
     try:
@@ -6895,6 +6901,7 @@ def _run_check_or_job(
 
         _flow = None
         if job.get("checkin_role") == "check":
+            _local_prepare = False
             from cron import flow_local, flow_pipeline, flow_producers
 
             _flow_home = Path(_get_clover_home())
@@ -6922,11 +6929,29 @@ def _run_check_or_job(
                 agent.tools = [tool for tool in agent.tools
                                if tool.get("function", {}).get("name") in _flow_readers]
                 agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
+                _live_cards = []
                 if _local_prepare:
+                    if not flow_local.worth_calling(_flow_db, _flow[0], _flow[1], time.time()):
+                        return True, SILENT_MARKER, SILENT_MARKER, None
                     _fresh_rows = flow_local.claim(_flow_db, _flow[0], _local_rows)
                     if not _fresh_rows:
                         return True, SILENT_MARKER, SILENT_MARKER, None
-                prompt = (flow_local.prompt(_fresh_rows) if _local_prepare else
+                    _new_ids = {row["source_id"] for row in _fresh_rows}
+                    _unanswered = (_flow_db, _flow[0], _fresh_rows)
+                    _now = time.time()
+                    flow_local.record_call(_flow_db, _flow[0], _now)
+                    _live_cards = flow_local.live_cards(_flow_db, _flow[0], _now)
+                    # One short answer, one request: little thinking, no retries or continuations to pay for.
+                    # Not {"enabled": False}: some models answer 400 to disabled thinking.
+                    agent.max_tokens = flow_local.MAX_OUTPUT_TOKENS
+                    agent.reasoning_config = {"enabled": True, "effort": "low"}
+                    agent._api_max_retries = 1
+                    agent._max_length_continuations = 1
+                prompt = (flow_local.prompt(
+                              _local_rows, _new_ids, _live_cards,
+                              flow_local.declined(_flow_db, _flow[0], _now),
+                              flow_local.replies(_flow_db, _flow[0]), _now,
+                              checkin_tz(_flow[1])) if _local_prepare else
                           flow_pipeline.extraction_prompt(_flow_events, _flow_readers))
 
         _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -7059,8 +7084,13 @@ def _run_check_or_job(
             flow_pipeline.ingest_authorized(_flow_home, _flow_cfg, _flow[0], _read_evidence, _observed_at)
             _flow_events = flow_pipeline.pending(_flow_home, _flow, _observed_at)
             if _local_prepare:
-                _local_proposal = flow_local.candidate(final_response_text, _fresh_rows)
-                if _local_proposal is not None or final_response_text == 'null':
+                if final_response_text in ("", "(empty)"):
+                    raise RuntimeError("follow-through check got no answer")
+                _unanswered = None
+                _local_proposal = flow_local.candidate(final_response_text, _local_rows, _new_ids, _observed_at)
+                _outdated = flow_local.retired(final_response_text, _live_cards)
+                flow_local.retire(_flow_db, _flow[0], _outdated)
+                if _local_proposal is not None or _outdated or final_response_text == 'null':
                     flow_local.remember(_flow_db, _flow[0], _local_rows, _local_proposal)
             _observations = (_flow_events if _local_prepare else
                              flow_pipeline.parse_observations(final_response_text, _flow_events))
@@ -7173,6 +7203,12 @@ def _run_check_or_job(
     except Exception as e:
         error_msg = f"{type(e).__name__}: {str(e)}"
         logger.exception("Job '%s' failed: %s", job_name, error_msg)
+        if _unanswered is not None:
+            try:
+                from cron import flow_local
+                flow_local.release(*_unanswered)
+            except Exception:
+                logger.warning("Job '%s': could not release records for retry", job_name, exc_info=True)
         if unreachable_result is not None:
             from cron.unreachable_retry import is_model_unreachable_failure
             unreachable_result["model_unreachable"] = is_model_unreachable_failure(e, agent)
