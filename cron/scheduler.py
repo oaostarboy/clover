@@ -6228,6 +6228,7 @@ def _run_check_or_job(
     _cron_session_token = None
     _checkin_ro_token = None
     _unanswered = None  # claimed chat records whose model call has not answered yet
+    _app_evidence = False  # connected-app text was sent: its transcript is not kept
     _non_dispatcher_token = None
     _session_db = None
     try:
@@ -6937,6 +6938,7 @@ def _run_check_or_job(
                     if not _fresh_rows:
                         return True, SILENT_MARKER, SILENT_MARKER, None
                     _new_ids = {row["source_id"] for row in _fresh_rows}
+                    _app_evidence = any(row["kind"] in flow_local._APP_KINDS for row in _local_rows)
                     _unanswered = (_flow_db, _flow[0], _fresh_rows)
                     _now = time.time()
                     flow_local.record_call(_flow_db, _flow[0], _now)
@@ -7377,6 +7379,14 @@ def _run_check_or_job(
                     "Job '%s': session lifecycle classification failed: %s",
                     job_id, e,
                 )
+            # Connected-app records are deleted when the source is turned off, so no copy may
+            # stay in a transcript. The session row keeps the token counts.
+            if _app_evidence:
+                try:
+                    for _sid in {_cron_session_id, _final_cron_session_id}:
+                        _session_db.clear_messages(_sid)
+                except (Exception, KeyboardInterrupt) as e:
+                    logger.warning("Job '%s': connected-app transcript not cleared: %s", job_id, e)
             try:
                 _session_db.end_session(
                     _final_cron_session_id, _end_reason
