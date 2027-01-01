@@ -35,6 +35,10 @@ class EditProposal:
 
 EditApprovalRequester = Callable[[EditProposal], bool]
 
+
+class EditApprovalTimeout(Exception):
+    """The user never answered the edit request: not a refusal, and not consent."""
+
 _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar(
     "ACP_EDIT_APPROVAL_REQUESTER",
     default=None,
@@ -252,6 +256,17 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any]) -> st
 
     try:
         approved = bool(requester(proposal))
+    except EditApprovalTimeout:
+        return json.dumps(
+            {
+                "error": (
+                    "Edit approval timed out: the user did not answer in time. They did NOT refuse, and they did "
+                    "NOT consent. The file was not modified. Do NOT retry the edit or reach the same outcome "
+                    "another way; tell the user it is waiting for their OK."
+                )
+            },
+            ensure_ascii=False,
+        )
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False
@@ -287,14 +302,19 @@ def make_acp_edit_approval_requester(
     request_permission_fn: Callable,
     loop: asyncio.AbstractEventLoop,
     session_id: str,
-    timeout: float = 60.0,
+    timeout: float | None = None,
     auto_approve_getter: Callable[[], tuple[str, str | None]] | None = None,
 ) -> EditApprovalRequester:
-    """Return a sync requester that bridges edit proposals to ACP permissions."""
+    """Return a sync requester that bridges edit proposals to ACP permissions.
+
+    ``timeout`` defaults to ``approvals.timeout``, read for each request. The requester raises
+    ``EditApprovalTimeout`` when nobody answered.
+    """
 
     def _requester(proposal: EditProposal) -> bool:
         from acp.schema import PermissionOption
         from agent.async_utils import safe_schedule_threadsafe
+        from tools.approval import _get_approval_timeout, human_wait_window
 
         if auto_approve_getter is not None:
             try:
@@ -323,11 +343,17 @@ def make_acp_edit_approval_requester(
         )
         if future is None:
             return False
+        wait = _get_approval_timeout() if timeout is None else timeout
         try:
-            response = future.result(timeout=timeout)
-        except (FutureTimeout, Exception) as exc:
+            with human_wait_window():
+                response = future.result(timeout=wait)
+        except FutureTimeout as exc:
             future.cancel()
-            logger.warning("Edit approval request timed out or failed: %s", exc)
+            logger.warning("Edit approval request timed out after %ss", wait)
+            raise EditApprovalTimeout from exc
+        except Exception as exc:
+            future.cancel()
+            logger.warning("Edit approval request failed: %s", exc)
             return False
         outcome = getattr(response, "outcome", None)
         return (
