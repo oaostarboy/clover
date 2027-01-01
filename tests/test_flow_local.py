@@ -66,8 +66,12 @@ def test_ordinary_check_prepares_unrelated_goals_then_goes_quiet(tmp_path, monke
             assert all(row['text'] != 'wrong scope' for row in rows)
             calls.append(rows[-1]['text'])
             response = next(outputs)
-            payload = None if response is None else dict(summary=response[0], preview=response[1],
-                                                            source_ids=[rows[-1]['source_id']])
+            cards = json.loads(prompt.split('Live cards:\n', 1)[1].split('\n', 1)[0])
+            if response is None:  # cancelled plans remove their cards
+                payload = {'retire': [card['card'] for card in cards]} if cards else None
+            else:
+                payload = dict(summary=response[0], preview=response[1], source_ids=[rows[-1]['source_id']],
+                               **({'replaces': cards[0]['card']} if cards else {}))
             return {'final_response': json.dumps(payload), 'messages': []}
 
     monkeypatch.setitem(sys.modules, 'run_agent', types.SimpleNamespace(AIAgent=FixtureAgent))
@@ -93,9 +97,15 @@ def test_ordinary_check_prepares_unrelated_goals_then_goes_quiet(tmp_path, monke
     assert check() == [first] and len(calls) == 1
     add(db, 3, 'For my trip I switched from flying to taking the train.', scope=scope, at=now+1)
     with sqlite3.connect(db) as conn:
-        assert conn.execute('SELECT count(*) FROM flow_delivery_authority').fetchone() == (0,)
+        # A new message alone does not remove a card.
+        assert conn.execute('SELECT count(*) FROM flow_delivery_authority').fetchone() == (1,)
+    # The host's part: the first card reached the chat.
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE flow_outbox SET ack_id='entry'")
     second, = check()
     assert second['revision'] != first['revision'] and 'train ticket' in second['text']
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE flow_outbox SET ack_id='entry-2' WHERE ack_id IS NULL")
     add(db, 4, 'I cancelled the trip and finished the shop checks.', scope=scope, at=now+2)
     assert check() == [] and check() == [] and len(calls) == 3
     add(db, 5, 'The shop expansion is planned for Friday.', scope=scope, at=now+3)

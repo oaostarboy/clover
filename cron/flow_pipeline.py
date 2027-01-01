@@ -180,6 +180,9 @@ def pending(home, enrolled, now):
     return flow_events.pending(database(home), enrolled[0], now)
 
 
+_NOT_LOCAL = "thread NOT LIKE 'clover:local-preview:%'"
+
+
 def _journal(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS flow_pipeline_delivery (
         scope TEXT NOT NULL, delivery_id TEXT NOT NULL, candidate TEXT NOT NULL,
@@ -197,10 +200,13 @@ def _journal(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS flow_feedback_applied (
         scope TEXT NOT NULL, delivery_id TEXT NOT NULL, PRIMARY KEY(scope,delivery_id))''')
     # Completion evidence can cover a different thread via a verified work ID.
-    conn.execute('''CREATE TRIGGER IF NOT EXISTS flow_revoke_on_evidence
+    # Local chat cards are retired by the check itself, never by unrelated evidence.
+    conn.execute('DROP TRIGGER IF EXISTS flow_revoke_on_evidence')
+    conn.execute(f'''CREATE TRIGGER IF NOT EXISTS flow_revoke_on_evidence_v2
         AFTER INSERT ON flow_event_queue BEGIN
-            DELETE FROM flow_delivery_authority WHERE scope = NEW.scope;
-            UPDATE flow_pipeline_delivery SET active = 0 WHERE scope = NEW.scope;
+            DELETE FROM flow_delivery_authority WHERE scope = NEW.scope AND {_NOT_LOCAL};
+            UPDATE flow_pipeline_delivery SET active = 0 WHERE scope = NEW.scope AND delivery_id NOT IN (
+                SELECT delivery_id FROM flow_delivery_authority WHERE scope = NEW.scope);
         END''')
 
 
@@ -233,11 +239,12 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
         flow_local.install_fence(conn)
         # Fence the host before reconciliation and receipt accounting. A crash
         # leaves drafts held, never eligible on stale evidence.
-        conn.execute('DELETE FROM flow_delivery_authority')
-        conn.execute('UPDATE flow_pipeline_delivery SET active = 0')
+        conn.execute(f'DELETE FROM flow_delivery_authority WHERE {_NOT_LOCAL}')
+        conn.execute('''UPDATE flow_pipeline_delivery SET active = 0 WHERE delivery_id NOT IN (
+            SELECT delivery_id FROM flow_delivery_authority)''')
     candidates = flow_tracking.reconcile(db, scope, events, now)
     candidates += flow_opportunities.discover(observations, now)
-    if local is not None and local[1] is not None:
+    if local is not None and local[1] is not None and not flow_local.repeats(local[1], flow_local.declined(db, scope, now)):
         candidates.append(local[1])
     scheduled = []
     if 'latest_email' in settings.get('_read_tools', ()):
@@ -248,7 +255,6 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
         offer = flow_optional.offer(settings, now, local[0] if local is not None else [])
         if offer is not None:
             candidates.append(offer)
-    keys = {(c['id'], c['revision']) for c in candidates}
     with closing(sqlite3.connect(db)) as conn:
         has_outbox = conn.execute("SELECT 1 FROM sqlite_master WHERE name='flow_outbox'").fetchone()
         receipts = conn.execute('''SELECT j.delivery_id, j.candidate, j.counted, o.created_at
@@ -257,7 +263,8 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
     for delivery_id, raw, counted, created in receipts:
         candidate = json.loads(raw)
         if not counted:
-            flow_policy.feedback(db, scope, candidate, 'shown', now)
+            # Dated when it reached the chat, not when this check noticed.
+            flow_policy.feedback(db, scope, candidate, 'shown', min(created, now))
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute('UPDATE flow_pipeline_delivery SET counted=1 WHERE scope=? AND delivery_id=?',
                              (scope, delivery_id))
@@ -266,8 +273,7 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
                 WHERE f.scope=? AND f.delivery_id=? AND NOT EXISTS (
                     SELECT 1 FROM flow_feedback_applied a WHERE a.scope=f.scope AND a.delivery_id=f.delivery_id)
                 ORDER BY f.at, f.decision''', (scope, delivery_id)).fetchall()
-            if (candidate['id'], candidate['revision']) not in keys:
-                continue
+            # The choice counts even when newer messages have replaced the candidate.
             for decision, at in feedback:
                 if decision not in {'accepted', 'dismissed', 'later', 'never'} or type(at) not in (float, int) or not created <= at <= now:
                     continue
@@ -275,13 +281,17 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
                 with conn:
                     conn.execute('INSERT OR IGNORE INTO flow_feedback_applied VALUES (?,?)', (scope, delivery_id))
                 break
+    # Replacing a card is not a new suggestion: no gap, though it still counts for the day.
+    if local is not None and local[1] is not None and local[1].get('replaces'):
+        settings = {**settings, 'min_gap_minutes': 0}
     selected = flow_policy.select(db, scope, candidates, now, settings)
     processed = {event['id'] for event in events}
     for candidate in selected:
         preview = flow_drafts.prepare(candidate, now)
         if preview is None:
             continue
-        expires = min(now + 3600, candidate.get('deadline', now + 3600))
+        life = 86400 if candidate.get('kind') == 'local_preview' else 3600
+        expires = min(now + life, candidate.get('deadline', now + life))
         if not math.isfinite(expires) or expires <= now:
             continue
         delivery_id = flow_delivery.enqueue(db, scope, preview, now)
@@ -306,14 +316,14 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
             if not row or json.loads(row[0]) != preview:
                 continue
             payload, created = row
-            expires = min(expires, created + 3600)
+            expires = min(expires, created + life)
             if expires <= now:
                 continue
             conn.execute('''INSERT INTO flow_pipeline_delivery
                 (scope,delivery_id,candidate,expires_at,active) VALUES (?,?,?,?,1)
                 ON CONFLICT(scope,delivery_id) DO UPDATE SET active=1, expires_at=excluded.expires_at
                 WHERE counted=0''', (scope, delivery_id, json.dumps(candidate), expires))
-            conn.execute('''INSERT INTO flow_delivery_authority
+            conn.execute('''INSERT OR REPLACE INTO flow_delivery_authority
                 SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM flow_pipeline_delivery
                     WHERE scope=? AND delivery_id=? AND active=1 AND counted=0)''',
                 (scope, preview['thread'], preview['revision'], preview['id'], delivery_id,

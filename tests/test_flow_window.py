@@ -70,8 +70,12 @@ def _harness(tmp_path, monkeypatch, outputs):
                 return {'final_response': '', 'failed': True, 'error': 'HTTP 529', 'messages': []}
             if out is None:
                 return {'final_response': 'null', 'messages': []}
+            cards = json.loads(prompt.split('Live cards:\n', 1)[1].split('\n', 1)[0])
+            if out == 'cancel':
+                return {'final_response': json.dumps({'retire': [c['card'] for c in cards]}), 'messages': []}
             return {'final_response': json.dumps(dict(summary='why', preview=out,
-                    source_ids=[r['source_id'] for r in rows])), 'messages': []}
+                    source_ids=[r['source_id'] for r in rows],
+                    **({'replaces': cards[0]['card']} if cards else {}))), 'messages': []}
 
     monkeypatch.setitem(sys.modules, 'run_agent', types.SimpleNamespace(AIAgent=Agent))
     monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', lambda **kw: {
@@ -92,13 +96,15 @@ def _harness(tmp_path, monkeypatch, outputs):
         with sqlite3.connect(db) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='flow_delivery_authority'").fetchone():
                 return []
+            conn.execute("UPDATE flow_outbox SET ack_id='entry' WHERE delivery_id IN "
+                         "(SELECT delivery_id FROM flow_delivery_authority)")
             return [json.loads(r[0])['text'] for r in conn.execute('SELECT payload FROM flow_delivery_authority')]
 
     return add, check, calls
 
 
 def test_cancel_and_change_see_the_older_plan(tmp_path, monkeypatch):
-    add, check, calls = _harness(tmp_path, monkeypatch, ['pack list', 'saturday list', None])
+    add, check, calls = _harness(tmp_path, monkeypatch, ['pack list', 'saturday list', 'cancel'])
     add(1, 'Picnic with Noor on Friday')
     assert 'pack list' in check()[0]
     add(2, 'make it Saturday')
