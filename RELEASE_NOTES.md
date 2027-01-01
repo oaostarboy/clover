@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.6 | Clover C2.3.6 | 2027-01-01
+
+- Computer app: a new look, with one soft light in your charm's color and clear glass pages.
+- Computer app: Connections has many more apps, and you can add more than one account.
+- Your charm asks you first, on a card, before it changes anything in a connected app.
+- No more queue: write while your charm is working and it reads your message right away.
+- Computer app: Claude shows in a charm's model list when this computer is signed in to it.
+- Windows: close Clover before this update. If it doesn't open by itself, open it from the Start menu.
+
 ## 2.3.5 | Clover C2.3.5 | 2026-12-29
 
 - Computer app: charms have a new fluffy look, and they blink and move while they rest.
