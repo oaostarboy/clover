@@ -1,0 +1,91 @@
+name: Windows 2.3.6 to 2.3.7 acceptance
+on:
+  push:
+    branches: ["ci/win-237-acceptance"]
+permissions:
+  contents: read
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # only to READ the draft release
+    steps:
+      - name: Download the three v2.3.7 draft files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.3.7 -R "$GITHUB_REPOSITORY" -D feed -p clover-desktop-2.3.7-windows-x64.zip -p desktop-manifest.json -p desktop-manifest.json.sig
+          echo "0b58a7836c6b20afa9c4fd997d6d196949e865010ea27d5f0353adccf6246ded  feed/clover-desktop-2.3.7-windows-x64.zip" | sha256sum -c
+          echo "0d3c3c17bf489db79917ee7bc3a38978947b2f57f205b1c849fdd6f6f96ccde8  feed/desktop-manifest.json" | sha256sum -c
+          ls -l feed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: feed237
+          path: feed
+          retention-days: 1
+          compression-level: 0
+  leg:
+    needs: assets
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [closed, open, chat]
+    env:
+      LEG: ${{ matrix.leg }}
+      PYTHONUTF8: "1"
+      CLOVER_CLOUD: "off"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          path: src
+      - uses: actions/download-artifact@v4
+        with:
+          name: feed237
+          path: C:\upgrade237\feed
+      - name: Observer Python (outside the product)
+        shell: pwsh
+        run: |
+          python -m venv C:\upgrade237\observer
+          C:\upgrade237\observer\Scripts\python.exe -m pip install -q psutil PyYAML cryptography
+      - name: Install 2.3.6 with its own install.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/oaostarboy/clover/bb6c251aec8bbc9909c0c99f3104f686a959c0d2/scripts/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Branch main -Commit bb6c251aec8bbc9909c0c99f3104f686a959c0d2 -NonInteractive -SkipComputerUse
+          $i = "$env:LOCALAPPDATA\clover\clover-c1"
+          if ((git -C $i rev-parse HEAD) -ne "bb6c251aec8bbc9909c0c99f3104f686a959c0d2") { throw "wrong start engine" }
+          if (-not (Test-Path "$i\venv\Scripts\clover.exe")) { throw "install incomplete" }
+      - name: Seed chats, update, check
+        shell: pwsh
+        run: |
+          [Environment]::SetEnvironmentVariable('CLOVER_CLOUD', 'off', 'User')
+          $env:CLOVER_CLOUD = 'off'
+          $env:SRC_REPO = "$env:GITHUB_WORKSPACE\src"
+          C:\upgrade237\observer\Scripts\python.exe -u src\.github\win-e2e\acc\drive.py 2>&1 | Tee-Object -FilePath C:\upgrade237\drive.log
+          exit $LASTEXITCODE
+      - name: Stage logs
+        if: always()
+        shell: pwsh
+        run: |
+          $d = "C:\upgrade237\upload"; New-Item -ItemType Directory -Force $d | Out-Null
+          $h = "$env:LOCALAPPDATA\clover"
+          Copy-Item C:\upgrade237\drive.log $d -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force C:\upgrade237\evidence "$d\evidence" -ErrorAction SilentlyContinue
+          foreach ($p in @{n="logs";p="$h\logs"}, @{n="nova-logs";p="$h\profiles\nova\logs"}) {
+            if (Test-Path $p.p) { Copy-Item -Recurse -Force $p.p "$d\$($p.n)" -ErrorAction SilentlyContinue }
+          }
+          foreach ($f in "$h\desktop\swap-receipt.json", "$h\gateway_state.json", "$h\.update_output.txt", "$h\.update_exit_code") {
+            if (Test-Path $f) { Copy-Item $f $d }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: win237-${{ matrix.leg }}
+          path: C:\upgrade237\upload
+          retention-days: 7
+          include-hidden-files: true
