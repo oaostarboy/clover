@@ -1,0 +1,55 @@
+name: Mac 2.3.6 to 2.3.7 acceptance
+on:
+  push:
+    branches: ["ci/mac-237-acceptance"]
+permissions:
+  contents: read
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # only to READ the draft release
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.3.7 -R "$GITHUB_REPOSITORY" -D feed -p clover-desktop-2.3.7-macos-universal.zip -p desktop-manifest.json -p desktop-manifest.json.sig
+          echo "943b38a15e7bdcb331aa1469661bc40cf7c44925f93355cbb615fa24d5654837  feed/clover-desktop-2.3.7-macos-universal.zip" | sha256sum -c
+          echo "0d3c3c17bf489db79917ee7bc3a38978947b2f57f205b1c849fdd6f6f96ccde8  feed/desktop-manifest.json" | sha256sum -c
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: feedmac237, path: feed, retention-days: 1, compression-level: 0}
+  update:
+    needs: assets
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: {fetch-depth: 0, path: src, persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {name: feedmac237, path: feed}
+      - name: Throwaway keychain, 2.3.6 install, update, password check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/upgrade237; mv feed ~/upgrade237/feed
+          export TEST_KEYCHAIN="$HOME/Library/Keychains/clover-test.keychain-db" TEST_KEYCHAIN_PW="$(uuidgen)" CLOVER_CLOUD=off SRC_REPO="$GITHUB_WORKSPACE/src"
+          security create-keychain -p "$TEST_KEYCHAIN_PW" "$TEST_KEYCHAIN"; security set-keychain-settings "$TEST_KEYCHAIN"
+          security unlock-keychain -p "$TEST_KEYCHAIN_PW" "$TEST_KEYCHAIN"
+          security list-keychains -d user -s "$TEST_KEYCHAIN"; security default-keychain -d user -s "$TEST_KEYCHAIN"
+          launchctl setenv CLOVER_CLOUD off
+          curl -fsSL -o ~/upgrade237/old.zip "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.3.6/clover-desktop-2.3.6-macos-universal.zip"
+          echo "0c8b832e8d95a2484879889a961d8f41f5392f16bd2897e50e6adcb830192d6e  $HOME/upgrade237/old.zip" | shasum -a 256 -c
+          python3 -m venv ~/upgrade237/obs; ~/upgrade237/obs/bin/pip install -q PyYAML
+          bash src/scripts/install.sh --branch main --commit bb6c251aec8bbc9909c0c99f3104f686a959c0d2 --non-interactive --skip-setup --skip-browser --skip-computer-use < /dev/null 2>&1 | tail -40
+          ~/upgrade237/obs/bin/python -u src/.github/mac-e2e/mac-drive.py 2>&1 | tee ~/upgrade237/drive.log; exit ${PIPESTATUS[0]}
+      - name: Stage logs
+        if: always()
+        run: |
+          mkdir -p up; cp -R ~/upgrade237/evidence ~/upgrade237/drive.log ~/.clover/desktop/swap-receipt.json ~/.clover/logs up/ 2>/dev/null || true
+          find ~/.clover-desktop -name '*.log' -size -5M -exec cp {} up/ \; 2>/dev/null || true
+          screencapture -x up/end.png || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: mac237, path: up, retention-days: 7}
