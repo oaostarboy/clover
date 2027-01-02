@@ -221,6 +221,7 @@ def test_managed_overlay_toggle_preserves_whole_raw_document(managed_preferences
         expected["proactive"].update(mode="active")
         expected["proactive"]["compaction_audit"] = {"enabled": True}
         expected["proactive"]["procedures"] = {"enabled": False}
+        expected["proactive"]["followthrough"] = {"enabled": True}
     cli.process_command("/proactive " + action)
     assert "Saved;" in str(cli.console.print.call_args)
     assert config.read_raw_config() == expected
@@ -238,6 +239,18 @@ def test_managed_overlay_toggle_preserves_whole_raw_document(managed_preferences
     assert effective["privacy"]["redact_pii"] is True
     assert effective["auxiliary"]["vision"]["max_tokens"] == 91
     assert config.read_raw_config() == expected
+
+
+def test_on_keeps_followthrough_the_user_turned_off(managed_preferences):
+    from clover_cli import config
+
+    cli, *_ = managed_preferences
+    raw = config.read_raw_config()
+    raw["proactive"].update(enabled=False, mode="shadow", followthrough={"enabled": False})
+    config.save_config(raw, strip_defaults=False, strip_managed=False)
+    cli.process_command("/proactive on")
+    assert "Saved;" in str(cli.console.print.call_args)
+    assert config.read_raw_config()["proactive"]["followthrough"] == {"enabled": False}
 
 
 @pytest.mark.parametrize("pin", [
