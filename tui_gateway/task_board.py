@@ -75,7 +75,8 @@ def enrich_active(active: List[Dict[str, Any]], read_record=None) -> List[Dict[s
                 if not title:
                     handoff = record.get("handoff") or {}
                     title = " ".join(str(handoff.get("work") or "").split())[:120] if isinstance(handoff, dict) else ""
-        item["title"] = title or " ".join(str(item.get("goal") or "").split())[:80]
+        # A steer's new title sits on the live record, with or without a restart record.
+        item["title"] = item.get("title") or title or " ".join(str(item.get("goal") or "").split())[:80]
         item["checklist"] = checklist
         item.update(progress(checklist))
         out.append(item)
@@ -88,7 +89,7 @@ def note_finished(record: Dict[str, Any], outcome: str = "done") -> None:
     entry = {
         "subagent_id": record.get("subagent_id"),
         "delegation_id": record.get("delegation_id"),
-        "title": " ".join(str(record.get("goal") or "").split())[:100],
+        "title": " ".join(str(record.get("title") or record.get("goal") or "").split())[:100],
         "model": record.get("model"),
         "started_at": record.get("started_at"),
         "finished_at": time.time(),

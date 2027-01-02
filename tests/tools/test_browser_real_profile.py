@@ -964,9 +964,18 @@ class TestReviewRound3:
         import tools.browser_tool as bt
         bt._real_profile_cdp_cache.clear()
         proc = Mock(returncode=0, stdout="", stderr="")
+
+        def launch(*_args, **_kwargs):
+            # Stands in for Chrome: it reports its debug port in the copy dir.
+            (tmp_path / "DevToolsActivePort").write_text("9251\n")
+            return Mock(poll=Mock(return_value=None))
+
         with patch.object(bt, "_use_real_profile", return_value=True), \
              patch.object(bt, "_using_lightpanda_engine", return_value=False), \
              patch("clover_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+             patch("clover_cli.browser_connect.chromium_executable", return_value="/fake/chrome"), \
+             patch.object(bt.subprocess, "Popen", side_effect=launch), \
+             patch.object(bt, "_real_profile_chrome_procs", []), \
              patch("clover_cli.browser_connect.real_profile_copy_dir", return_value=str(tmp_path)), \
              patch("clover_cli.browser_connect.snapshot_real_profile",
                    return_value=(str(tmp_path), None)) as snap, \

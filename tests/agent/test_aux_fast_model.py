@@ -367,7 +367,9 @@ class TestBorrow:
     def test_ends_on_main_when_nothing_works(self):
         with patch.object(ac, "_load_fast_catalog", return_value={}), \
                 patch.object(ac, "_fast_catalog_ids", return_value=["grok-4.6", "grok-4.7"]), \
-                patch.object(ac, "_borrow_fast_pick", return_value=None):
+                patch.object(ac, "_borrow_fast_pick", return_value=None), \
+                patch.object(afm, "start_background_probe", return_value=False):
+            # A real probe thread outlives the test and clears the next test's memoised pick when it lands.
             pick = ac._resolve_fast_pick("delegation_router", "xai-oauth", "grok-4.6")
         assert (pick.provider, pick.model, pick.how) == ("xai-oauth", "grok-4.6", "main")
 

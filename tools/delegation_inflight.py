@@ -285,6 +285,30 @@ def note_checklist(delegation_id: Any, task_index: int, todos: Any, *, merge: bo
         return _update_task(delegation_id, task_index, checklist=clean_todos(todos))
 
 
+def note_retitle(delegation_id: Any, task_index: int, *, title: str = "", todos: Any = None) -> bool:
+    """A steer renamed the job: a restart resumes it under the new title and checklist."""
+    with _LOCK:
+        record = read_record(delegation_id)
+        tasks = (record or {}).get("tasks")
+        if not isinstance(tasks, list) or not 0 <= task_index < len(tasks) or not isinstance(tasks[task_index], dict):
+            return False
+        task, handoff = tasks[task_index], record.get("handoff")
+        single = len(tasks) == 1
+        if title:
+            task["title"] = title
+            if single:
+                record["card_work"] = title
+                if isinstance(handoff, dict):
+                    handoff["work"] = title
+        if todos:
+            task["checklist"] = todos
+            task["steps"] = [t["content"] for t in todos]
+            if single and isinstance(handoff, dict) and "steps" in handoff:
+                handoff["steps"] = task["steps"]
+        record.pop("delegation_id", None)
+        return update_record(delegation_id, **record)
+
+
 def _card_work(handoff: Any) -> str:
     """The card title the root gave the dispatch (``handoff.work``), or ''."""
     if not isinstance(handoff, dict):

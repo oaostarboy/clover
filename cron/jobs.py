@@ -457,7 +457,7 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 # as a filesystem path component under ``OUTPUT_DIR``; allowing it to be
 # updated lets an unsafe value (``../escape``, absolute path, nested) leak
 # into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "workstream_scope", "inbox_watcher"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "workstream_scope", "inbox_watcher", "followthrough_wake"})
 
 # Internal script-only watcher owner; never accepted from freeform model input.
 _inbox_watcher_owner: ContextVar[Optional[dict]] = ContextVar("cron_inbox_watcher_owner", default=None)
@@ -2899,7 +2899,7 @@ def _claim_is_live(claim: Any, now: datetime, ttl_seconds: float) -> bool:
     return 0 <= age < ttl_seconds
 
 
-def rearm_oneshot(job_id: str, run_at: Any) -> Optional[Dict[str, Any]]:
+def rearm_oneshot(job_id: str, run_at: Any, *, eligible=None) -> Optional[Dict[str, Any]]:
     """Re-arm a completed one-shot as an explicit new occurrence."""
     job_ref = resolve_job_ref(job_id)
     if not job_ref:
@@ -2926,6 +2926,8 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[Dict[str, Any]]:
             if job.get("id") != job_ref["id"]:
                 continue
             now = _clover_now()
+            if eligible is not None and not eligible(job):
+                return None
             if _claim_is_live(job.get("run_claim"), now, _oneshot_run_claim_ttl_seconds()):
                 raise ValueError("Cannot re-arm one-shot over a live run claim.")
             if _claim_is_live(job.get("fire_claim"), now, 300):

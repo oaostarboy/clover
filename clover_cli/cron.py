@@ -887,6 +887,12 @@ def cron_command(args):
     if subcmd == "tick":
         return cron_tick()
 
+    if subcmd == "followthrough":
+        from cron.flow_check import run_once
+        if run_once():
+            raise SystemExit(1)  # the host backs off on a failed check
+        return 0
+
     if subcmd in {"runs", "history"}:
         cron_runs(getattr(args, "job_id", None), getattr(args, "limit", 20))
         return 0
