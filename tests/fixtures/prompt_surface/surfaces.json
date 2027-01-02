@@ -6,7 +6,7 @@
       "volatile": 70
     },
     "stable_prefix_is_byte_stable": true,
-    "tool_tokens": 9221,
+    "tool_tokens": 9497,
     "tools": [
       "browser_exec",
       "delegate_task",
