@@ -199,9 +199,39 @@ def test_later_holds_the_topic_for_a_day_then_lets_it_back(tmp_path, monkeypatch
     h.add('cooking for six on Saturday')
     assert 'Saturday dinner plan' in h.check('Saturday dinner plan')  # other topics go on
     with sqlite3.connect(h.db) as conn:
-        conn.execute('UPDATE flow_feedback SET at=at-86401')
+        conn.execute('UPDATE flow_feedback SET at=at-90000')  # the harness dates messages five minutes back
     h.add('tomatoes yellow again')
     assert h.check(again)[title][0] != first[0]
+
+
+@pytest.mark.parametrize('age,offset,back', [
+    (86400, -1, False), (86401, 0, False), (9 * 86400, -1, False),
+    (86401, 1, False), (86401, 86399, False),  # heard during the hold
+    (86402, 86401, True), (9 * 86400, 8 * 86400, True)])
+def test_later_requires_a_trigger_from_after_the_hold_even_for_cached_cards(tmp_path, monkeypatch, age, offset, back):
+    from cron import flow_local
+
+    h = _harness(tmp_path, monkeypatch, max_per_day=10)
+    h.add('Tomato leaves are yellow')
+    first = h.check('Tomato leaf guide')['Tomato leaf guide']
+    h.decide(first, 'later')
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now + age)
+    with sqlite3.connect(h.db) as conn:
+        conn.execute('UPDATE flow_feedback SET at=?', (now,))
+        conn.execute('CREATE TABLE flow_app_record(scope, source_id, at, kind, text, expires)')
+        conn.execute('INSERT INTO flow_app_record VALUES (?, ?, ?, ?, ?, ?)',
+                     (h.scope, 'file:1', now + offset, 'file', 'Tomato leaf notes', time.time() + 3600))
+    rows = flow_local.snapshot(h.db, h.scope, time.time())
+    proposal = flow_local.candidate(json.dumps(dict(source_ids=['file:1'], topic='Tomato leaf guide',
+                                                    summary='Leaf notes', preview='Tomato leaf guide')),
+                                    rows, {'file:1'}, time.time())
+    assert proposal
+    flow_local.remember(h.db, h.scope, rows, proposal)
+    h.check()
+    with sqlite3.connect(h.db) as conn:
+        count = conn.execute('SELECT count(*) FROM flow_outbox WHERE delivery_id != ?', (first[0],)).fetchone()[0]
+    assert count == int(back)
 
 
 def test_never_outlives_many_newer_choices(tmp_path, monkeypatch):

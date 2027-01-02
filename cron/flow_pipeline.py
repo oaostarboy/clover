@@ -71,6 +71,13 @@ def enrollment(config):
         and settings.get('optional_suggestions', default_ideas) is True
         and isinstance(suggestions, dict) and suggestions.get('enabled', True) is True
         and suggestions.get('preferred_timing') in (None, 'after_reply') and not flow.get('native_mail'))
+    # An explicit no, or one that can't be read. Not the reverse of the line above: read tools also turn
+    # optional ideas off, and nobody opted out there.
+    settings['_ideas_opted_out'] = bool(
+        ('settings' in flow and not isinstance(overrides, dict))
+        or settings.get('optional_suggestions', True) is not True
+        or not isinstance(suggestions, dict) or suggestions.get('enabled', True) is not True
+        or suggestions.get('preferred_timing') not in (None, 'after_reply'))
     return json.dumps(parts, ensure_ascii=False, separators=(',', ':')), (
         settings if isinstance(settings, dict) else {}
     )
@@ -254,6 +261,8 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
         # Fence the host before reconciliation and receipt accounting. A crash
         # leaves drafts held, never eligible on stale evidence.
         conn.execute(f'DELETE FROM flow_delivery_authority WHERE {_NOT_LOCAL}')
+        if settings.get('_ideas_opted_out'):
+            flow_local.drop_unshown(conn, scope)
         conn.execute('''UPDATE flow_pipeline_delivery SET active = 0 WHERE delivery_id NOT IN (
             SELECT delivery_id FROM flow_delivery_authority)''')
     candidates = flow_tracking.reconcile(db, scope, events, now)
@@ -263,8 +272,12 @@ def advance(home, enrolled, events, observations, now, can_publish, *, local=Non
         from cron import flow_app_sources
         scheduled = flow_app_sources.scheduled_mail(db, scope, now)
         candidates += scheduled
-    proposal = local[1] if local is not None else None
-    if proposal is not None and not flow_local.repeats(proposal, flow_local.declined(db, scope, now)):
+    # Chat records don't prove a commitment is still open, so after an opt-out nothing model-written goes out.
+    proposal = local[1] if local is not None and not settings.get('_ideas_opted_out') else None
+    trigger_at = next((row['at'] for row in local[0] if row['source_id'] == proposal.get('trigger')),
+                      0) if proposal is not None else None
+    if proposal is not None and not flow_local.repeats(
+            proposal, flow_local.declined(db, scope, now, trigger_at=trigger_at)):
         if proposal.get('kind') != flow_optional.KIND or (
             scheduled_check and not candidates and not events and flow_optional.context(settings, now) is not None
         ):

@@ -30,6 +30,13 @@ _APPS = ('Records of kind "mail", "calendar" and "file" come from the user\'s co
 _HOLD = {'later': 86400, 'dismissed': 7 * 86400}
 
 
+def drop_unshown(conn, scope):
+    """Cards prepared but not yet in the chat; those already there stay as they are."""
+    if _table(conn, 'flow_outbox'):
+        conn.execute("""DELETE FROM flow_delivery_authority WHERE scope=? AND thread LIKE ? AND delivery_id IN (
+            SELECT delivery_id FROM flow_outbox WHERE scope=? AND ack_id IS NULL)""", (scope, THREAD + ':%', scope))
+
+
 def _has_input(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flow_local_input'").fetchone()
 
@@ -160,11 +167,17 @@ def _decisions(conn, scope):
                         (scope,)).fetchall()
 
 
-def declined(db, scope, now):
-    """Topics the user put off today, dismissed this week, or said never to."""
+def declined(db, scope, now, *, trigger_at=None):
+    """Topics the user put off today, dismissed this week, or said never to.
+
+    With ``trigger_at`` (when a card's newest evidence arrived) a topic put off stays held
+    unless that evidence came after the hold: the hold running out is not news.
+    """
+    heard = now if trigger_at is None else min(now, trigger_at)
     with closing(sqlite3.connect(db)) as conn:
         return [_card(d, raw) for decision, at, d, raw in _decisions(conn, scope)
-                if decision == 'never' or at > now - _HOLD.get(decision, 0)]
+                if decision == 'never'
+                or at > (heard if decision == 'later' else now) - _HOLD.get(decision, 0)]
 
 
 def backing_off(db, scope, now):

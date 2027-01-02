@@ -5758,7 +5758,7 @@ def run_job(job, **kwargs):
             db = flow_pipeline.database(home)
             awake = (settings.get('paused') is not True and
                      checkin_gate.evaluate(settings, datetime.fromtimestamp(now, timezone.utc), [])[0])
-            rows = flow_local.snapshot(db, scope, now) if awake else []
+            rows = flow_local.snapshot(db, scope, now) if awake and not settings['_ideas_opted_out'] else []
             assessed, proposal = flow_local.assessment(db, scope, rows)
             readers = settings['_read_tools']
             if (not awake or
@@ -6919,7 +6919,8 @@ def _run_check_or_job(
                     return True, SILENT_MARKER, SILENT_MARKER, None
                 _flow_events = flow_pipeline.pending(_flow_home, _flow, time.time())
                 _flow_db = flow_pipeline.database(_flow_home)
-                _local_rows = flow_local.snapshot(_flow_db, _flow[0], time.time())
+                _local_rows = ([] if _flow[1]["_ideas_opted_out"] else
+                               flow_local.snapshot(_flow_db, _flow[0], time.time()))
                 _local_assessed, _local_proposal = flow_local.assessment(_flow_db, _flow[0], _local_rows)
                 _local_prepare = bool(_local_rows) and not _local_assessed
                 _flow_readers = [] if _local_prepare else _flow[1]["_read_tools"]
