@@ -8505,6 +8505,8 @@ class AIAgent:
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"),
             message=function_args.get("message"),
+            title=function_args.get("title"),
+            steps=function_args.get("steps"),
             handoff=function_args.get("handoff"),
             follow_through=function_args.get("follow_through"),
             parent_agent=self,

@@ -301,7 +301,12 @@ def seed_default_jobs() -> bool:
         if str(cfg.get("deliver") or "home").strip() == "home":
             from cron.scheduler import _expand_routing_tokens
             if not _expand_routing_tokens("all"):
-                return False
+                from cron import flow_pipeline, flow_producers
+                binding = flow_pipeline.enrollment(flow_producers.current_config(marker.parent))
+                if not binding or not binding[1].get('enabled') or binding[1]['_read_tools']:
+                    return False
+                # App-only profiles need the private check, not a morning broadcast.
+                raw = {**raw, 'deliver': 'local', 'morning_brief': ''}
         created = False
         if not find_jobs() and not existing_overlap():
             enable(raw)

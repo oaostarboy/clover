@@ -207,14 +207,14 @@ def test_seeding_is_per_clover_home(home, tmp_path, monkeypatch):
     assert not marker()
 
 
-def test_only_gateway_startup_calls_seeding():
+def test_only_gateway_and_private_app_scheduler_call_seeding():
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[2]
     hits = [str(p.relative_to(root)) for p in root.rglob("*.py")
             if not {"tests", ".worktrees", ".venv", "node_modules"} & set(p.relative_to(root).parts)
             and "seed_default_jobs()" in p.read_text(encoding="utf-8", errors="ignore")
             and p.name != "checkin_jobs.py"]
-    assert hits == ["gateway/run.py"]
+    assert sorted(hits) == ["cron/scheduler.py", "gateway/run.py"]
 
 
 def test_on_creates_exactly_two_jobs_and_is_idempotent():

@@ -173,7 +173,7 @@ def status_text() -> str:
     if len(jobs) < (2 if cfg["morning_brief"] else 1):
         lines.append("Some check-in jobs are missing. Run /proactive checkin on to repair.")
     lines.append(f"Sent today: {gate.sends_today(gate.load_sends(), now)} of {cfg['max_per_day']}")
-    if not _home_channel_ok():
+    if str(cfg.get("deliver") or "home").strip() == "home" and not _home_channel_ok():
         lines.append("Warning: no home channel is set, so nothing can be delivered. Use /sethome in your chat.")
         if not jobs:
             lines.append("No check-in jobs yet: they are created when the gateway starts with a home channel set.")
@@ -181,6 +181,17 @@ def status_text() -> str:
         lines.append("Warning: the gateway is not running, so nothing will run. Start it with: clover gateway start")
     lines.append("Turn off: /proactive checkin off")
     return "\n".join(lines)
+
+
+def followthrough_settings(proactive: dict) -> dict:
+    """Project freshly validated effective policy onto the preview gate."""
+    feature = proactive.get("followthrough", {})
+    checkin = proactive.get("checkin", {})
+    if (proactive.get("enabled") is False or not isinstance(feature, dict)
+            or feature.get("enabled") is not True or not isinstance(checkin, dict)
+            or checkin.get("enabled", True) is not True):
+        return {"enabled": False}
+    return {**checkin, "enabled": True}
 
 
 def checkin_command(parts: list[str], *, can_change: bool) -> str:

@@ -94,6 +94,53 @@ class Binding:
             raise Denied('OpenAI API key unavailable; no watcher activated')
         return digest({'fixed_openai_key':key})
 
+    def followthrough_mail_admission(self):
+        """Bind observed UIDs to explicitly correlated work in managed policy."""
+        from clover_cli.managed_scope import load_managed_config
+        from cron.flow_pipeline import enrollment
+
+        def registration():
+            cfg = load_managed_config(strict=True)
+            enrolled = enrollment(cfg)
+            if enrolled is None:
+                return None
+            flow = cfg['proactive']['followthrough']
+            grant = flow.get('native_mail')
+            if not isinstance(grant, dict) or grant.get('home') != str(self.home):
+                return None
+            snap = self.snapshot()
+            source = snap['source']
+            if (flow['scope']['account'] != source['account']
+                    or flow['scope']['privateChat'] != snap['destination']['chat_id']
+                    or grant.get('fingerprint') != source['fingerprint']):
+                return None
+            return enrolled[0], source['fingerprint'], grant.get('messages')
+
+        initial = registration()
+        if initial is None:
+            return None
+        scope, mailbox, _ = initial
+
+        def admits(kind, source):
+            current = registration()
+            return (kind == 'mail' and source == mailbox and current is not None
+                    and current[:2] == (scope, mailbox))
+
+        def resolve(epoch, uid):
+            current = registration()
+            if current is None or current[:2] != (scope, mailbox):
+                return None
+            messages = current[2]
+            row = messages.get(f'{epoch}:{uid}') if isinstance(messages, dict) else None
+            if not isinstance(row, dict):
+                return None
+            thread, at, facts = row.get('thread'), row.get('at'), row.get('facts')
+            if not isinstance(thread, str) or not thread or type(at) not in (int, float) or not isinstance(facts, dict):
+                return None
+            return thread, '', at, {key: facts[key] for key in ('from', 'items', 'deadline') if key in facts}
+
+        return scope, mailbox, admits, resolve
+
     def fetch(self, cursor, *, max_items):
         from gateway.config import Platform
         return self.runner.adapters[Platform.EMAIL].inbox_watcher_read(cursor, max_items=max_items)

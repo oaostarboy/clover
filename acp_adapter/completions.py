@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
@@ -91,27 +92,34 @@ class CompletionBroker:
     # -- collect -----------------------------------------------------------
 
     def collect(self) -> List[PendingCompletion]:
-        """Drain owned delegation completions into one pending entry per session."""
+        """Drain owned helper and terminal completions for idle ACP sessions."""
         from tools.process_registry import process_registry
         from tools.async_delegation import claim_event_delivery
+        from clover_cli.config import get_clover_home
 
         sessions = self._owned_sessions()
         if not sessions:
             return []
+        home = str(get_clover_home().resolve())
 
         def owns(evt: Dict[str, Any]) -> bool:
             key = str(evt.get("session_key") or "")
+            if evt.get("type") == "completion":
+                if not evt.get("session_id") or evt.get("origin_clover_home") != home:
+                    return False
+            elif evt.get("type") != "async_delegation":
+                return False
             return bool(key) and key in sessions and self._is_idle(key)
 
         drained = process_registry.drain_notifications(owns_event=owns, skip_poll_observed=False)
         by_session: Dict[str, PendingCompletion] = {}
         for evt, text in drained:
             key = str(evt.get("session_key") or "")
-            if evt.get("type") != "async_delegation" or key not in sessions:
+            if not owns(evt):
                 # Ownerless ordinary events are not ours to deliver: put back.
                 process_registry.completion_queue.put(evt)
                 continue
-            claim = claim_event_delivery(evt, _CONSUMER)
+            claim = "" if evt["type"] == "completion" else claim_event_delivery(evt, _CONSUMER)
             if claim is None:
                 continue  # another consumer already owns this row
             pending = by_session.get(key)
@@ -128,10 +136,17 @@ class CompletionBroker:
 
     # -- consume -----------------------------------------------------------
 
+    def pending_notices(self) -> List[PendingCompletion]:
+        owned = self._owned_sessions()
+        with self._lock:
+            return [p for p in self._pending.values()
+                    if p.session_id in owned and self._is_idle(p.session_id)]
+
     def take(self, completion_id: str, session_id: str) -> Optional[PendingCompletion]:
         with self._lock:
             pending = self._pending.get(completion_id)
-            if pending is None or pending.session_id != session_id:
+            if (pending is None or pending.session_id != session_id
+                    or session_id not in self._owned_sessions() or not self._is_idle(session_id)):
                 return None
             return self._pending.pop(completion_id)
 
@@ -141,7 +156,11 @@ class CompletionBroker:
 
         for evt, claim in zip(pending.events, pending.claims):
             try:
-                if delivered:
+                if evt.get("type") == "completion":
+                    if not delivered:
+                        from tools.process_registry import process_registry
+                        process_registry.completion_queue.put(evt)
+                elif delivered:
                     complete_event_delivery(evt, claim)
                 else:
                     release_event_delivery(evt, claim)
@@ -162,24 +181,47 @@ def notice_params(pending: PendingCompletion) -> Dict[str, Any]:
     for e in pending.events:
         goals = e.get("goals") or []
         count += len(goals) if e.get("is_batch") and goals else 1
+    terminal = [e for e in pending.events if e.get("type") == "completion"]
+    title = f"{count} helper{'s' if count != 1 else ''} done"
+    if terminal:
+        title = ("Background work finished" if all(
+            e.get("exit_code") == 0 and not e.get("termination_source") for e in terminal
+        ) else "Background work stopped")
     return {
         "sessionId": pending.session_id,
         "completionId": pending.id,
         "count": count,
         "delegationIds": ids,
-        "title": f"{count} helper{'s' if count != 1 else ''} done",
+        "title": title,
     }
 
 
-async def run_watcher(broker: CompletionBroker, send: Callable[[Dict[str, Any]], Any], interval: float = 1.0) -> None:
+async def run_watcher(broker: CompletionBroker, send: Callable[[Dict[str, Any]], Any],
+                      interval: float = 1.0, retry_after: float = 30.0) -> None:
     """Poll for owned completions and notify the client (until cancelled)."""
     loop = asyncio.get_running_loop()
+    next_send: Dict[str, float] = {}
     try:
         while True:
             try:
-                ready = await loop.run_in_executor(None, broker.collect)
+                collecting = loop.run_in_executor(None, broker.collect)
+                try:
+                    await asyncio.shield(collecting)
+                except asyncio.CancelledError:
+                    # Do not leave a background collector claiming work after release_all.
+                    await collecting
+                    raise
+                ready = broker.pending_notices()
+                now = time.monotonic()
+                next_send = {p.id: next_send[p.id] for p in ready if p.id in next_send}
                 for pending in ready:
-                    await send(notice_params(pending))
+                    if now < next_send.get(pending.id, 0.0):
+                        continue
+                    next_send[pending.id] = now + retry_after
+                    try:
+                        await send(notice_params(pending))
+                    except Exception:
+                        logger.debug("ACP completion notice failed; will retry", exc_info=True)
             except asyncio.CancelledError:
                 raise
             except Exception:

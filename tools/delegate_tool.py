@@ -31,7 +31,7 @@ import weakref
 from concurrent.futures import (
     TimeoutError as FuturesTimeoutError,
 )
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from toolsets import TOOLSETS
@@ -358,6 +358,98 @@ def steer_subagent(
             return False
 
 
+def _retitle_plan(record: Dict[str, Any], title: Any, steps: Any) -> Tuple[str, List[Dict[str, str]]]:
+    """The new card title and checklist of a correction, under the spawn limits.
+
+    A step keeps its tick only when a finished one has the same wording: a
+    reworded step no longer describes what was done.
+    """
+    from agent.ack_checklist import clean_steps, clean_todos
+    from agent.delegation_activity import derive_task_title
+
+    new_title = ""
+    if isinstance(title, str) and title.strip():
+        new_title = derive_task_title(record.get("goal"), title, short=True)
+    labels = clean_steps(steps)
+    if not labels:
+        return new_title, []
+    try:
+        old = clean_todos(record["agent"]._todo_store.read())
+    except Exception:
+        old = []
+    same = [next((o for o in old if o["content"].casefold() == text.casefold()), None) for text in labels]
+    used = {o["id"] for o in same if o}
+    todos: List[Dict[str, str]] = []
+    running = False
+    fresh = 0
+    for i, (text, prev) in enumerate(zip(labels, same)):
+        if prev:
+            tid = prev["id"]
+        else:
+            tid = old[i]["id"] if i < len(old) else ""
+            while not tid or tid in used:
+                fresh += 1
+                tid = f"s{fresh}"
+        used.add(tid)
+        status = "pending"
+        if prev and prev["status"] == "completed":
+            status = "completed"
+        elif not running:
+            status, running = "in_progress", True
+        todos.append({"id": tid, "content": text, "status": status})
+    return new_title, todos
+
+
+def _steer_and_retitle(subagent_id: str, text: str, title: Any, steps: Any) -> bool:
+    """``steer_subagent`` that, once accepted, also renames the running job:
+    registry record, the helper's todo list, restart record and one card event.
+    A refused steer changes nothing."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id)
+    if record is None:
+        return False
+    new_title, todos = _retitle_plan(record, title, steps)
+    if todos:
+        rows = "; ".join(f"{t['id']} [{t['status']}] {t['content']}" for t in todos)
+        text += (
+            f"\n\nYour todo list (the checklist the user watches) was replaced to match: {rows}. "
+            "Keep these ids and keep it live with todo (merge=true)."
+        )
+    if not steer_subagent(subagent_id, text):
+        return False
+    if not new_title and not todos:
+        return True
+    agent = record.get("agent")
+    identity = getattr(agent, "_progress_identity_ref", None)
+    if new_title:
+        record["title"] = new_title
+        if isinstance(identity, dict):
+            identity["title"] = new_title
+    if todos:
+        if isinstance(identity, dict):
+            identity["steps"] = [t["content"] for t in todos]
+        try:
+            agent._todo_store.write(todos)
+        except Exception:
+            logger.debug("replacing the helper's todo list failed", exc_info=True)
+    try:
+        from tools.delegation_inflight import note_retitle
+        from tui_gateway.task_board import task_index_of
+
+        index = task_index_of(subagent_id)
+        if index is not None:
+            note_retitle(record.get("delegation_id"), index, title=new_title, todos=todos)
+    except Exception:
+        logger.debug("could not record the retitle", exc_info=True)
+    callback = getattr(agent, "tool_progress_callback", None)
+    if callable(callback):
+        try:
+            callback("subagent.retitle", todos=todos or None)
+        except Exception:
+            logger.debug("retitle relay failed", exc_info=True)
+    return True
+
+
 def _capture_gateway_steer_authority(
     owner_session_id: Optional[str],
 ) -> tuple[Any, Any]:
@@ -537,6 +629,8 @@ def _handle_control_action(
     subagent_id: Optional[str],
     message: Optional[str],
     parent_agent: Any,
+    title: Optional[str] = None,
+    steps: Optional[List[str]] = None,
 ) -> str:
     """Synchronous control plane for delegate_task: list/steer/stop.
 
@@ -651,7 +745,7 @@ def _handle_control_action(
                 "action='steer' requires a non-empty 'message' describing the "
                 "course correction."
             )
-        if steer_subagent(sid, text):
+        if _steer_and_retitle(sid, text, title, steps):
             return json.dumps(
                 {
                     "action": "steer",
@@ -1810,6 +1904,18 @@ def _build_child_progress_callback(
             # The root is waiting on this helper (every other one is done), or
             # has stopped waiting. Card-only signal, like late_result.
             _relay("subagent.awaiting", awaiting=bool(kwargs.get("awaiting", True)))
+            return
+
+        if event_type == "subagent.retitle":
+            # A steer renamed the job. It rides the todo event, which the chat
+            # card and the host already follow, and skips the todo throttle.
+            todos = kwargs.get("todos")
+            extra: Dict[str, Any] = {"retitled": True}
+            if todos or _todo_pending[0] is not None:
+                extra["todos"] = todos or _todo_pending[0]
+            _todo_pending[0] = None
+            _todo_sent_at[0] = float("-inf")
+            _relay("subagent.todo", **extra)
             return
 
         if event_type == "subagent.late_result":
@@ -4779,6 +4885,8 @@ def delegate_task(
     apply_default_tier: bool = True,
     reserved_delegation_id: Optional[str] = None,
     require_background: bool = False,
+    title: Optional[str] = None,
+    steps: Optional[List[str]] = None,
 ) -> str:
     """
     Spawn one or more child agents to handle delegated tasks, or control
@@ -4791,7 +4899,8 @@ def delegate_task(
     Control modes (synchronous, never backgrounded):
       - action='list'  -> live children of this conversation's spawn tree
       - action='steer' -> queue course-correction text into a running child
-                          (subagent_id + message)
+                          (subagent_id + message; optional title/steps
+                          rename the job on the user's card)
       - action='stop'  -> interrupt a running child early (subagent_id)
 
     The 'role' parameter controls whether a child can further delegate:
@@ -4810,7 +4919,8 @@ def delegate_task(
     normalized_action = (action or "").strip().lower()
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(
-            normalized_action, subagent_id, message, parent_agent
+            normalized_action, subagent_id, message, parent_agent,
+            title=title, steps=steps,
         )
     if normalized_action and normalized_action != "spawn":
         return tool_error(
@@ -6865,7 +6975,10 @@ DELEGATE_TASK_SCHEMA = {
                     "Default 'spawn'. Live control of running children: "
                     "'list' = ids/goals/status/transcripts; 'steer' = queue "
                     "course-correction text into one child (subagent_id + "
-                    "message) without stopping it; 'stop' = end one child "
+                    "message) without stopping it. Whenever the correction "
+                    "changes what the card's title or steps say (a count, "
+                    "subject or format), also pass the new title and steps; "
+                    "'stop' = end one child "
                     "early (subagent_id; partial result still returns). "
                     "Control actions return immediately; goal/tasks are "
                     "ignored unless spawning."
@@ -6884,6 +6997,24 @@ DELEGATE_TASK_SCHEMA = {
                     "For action='steer': the course correction, appended to "
                     "the child's next tool result mid-run. Be directive and "
                     "specific."
+                ),
+            },
+            "title": {
+                "type": "string",
+                "description": (
+                    "For action='steer': the job's new card title, when the "
+                    "correction changes what it says. Same rules as a task "
+                    "title: 3-7 plain words, starting with a verb, in the "
+                    "user's language."
+                ),
+            },
+            "steps": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "For action='steer': the whole new checklist (same rules "
+                    "as task steps), when the correction changes it. Repeat a "
+                    "step that still applies word for word so it stays ticked."
                 ),
             },
             "follow_through": {
@@ -7016,6 +7147,8 @@ registry.register(
         action=args.get("action"),
         subagent_id=args.get("subagent_id"),
         message=args.get("message"),
+        title=args.get("title"),
+        steps=args.get("steps"),
         handoff=args.get("handoff"),
         follow_through=args.get("follow_through"),
         parent_agent=kw.get("parent_agent"),

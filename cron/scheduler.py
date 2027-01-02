@@ -5716,7 +5716,63 @@ def _checkin_voice_prompt(job: dict, cfg: Optional[dict]) -> Optional[str]:
     return "\n\n".join(parts) or None
 
 
-def run_job(
+def checkin_tz(settings):
+    from cron import checkin_gate
+    return checkin_gate.resolve_tz(str(settings.get("timezone") or ""))
+
+
+def run_job(job, **kwargs):
+    if job.get("checkin_role") != "check" and "followthrough_wake" not in job:
+        return _run_check_or_job(job, **kwargs)
+    from cron import checkin_gate, flow_local, flow_pipeline, flow_producers
+
+    home = Path(_get_clover_home())
+    cfg = flow_producers.current_config(home)
+    enrolled = flow_pipeline.enrollment(cfg)
+    if enrolled is None and "followthrough_wake" not in job:
+        return _run_check_or_job(job, **kwargs)
+    lock_path = flow_pipeline.database(home).with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                return True, SILENT_MARKER, SILENT_MARKER, None
+        except OSError:
+            return True, SILENT_MARKER, SILENT_MARKER, None
+        if "followthrough_wake" in job:
+            now = time.time()
+            if (enrolled is not None and flow_producers.ready_to_run(job, home, now)
+                    and flow_pipeline.still_enrolled(home, enrolled)):
+                events = flow_pipeline.pending(home, enrolled, now)
+                if events:
+                    flow_pipeline.advance(home, enrolled, events, events, now,
+                                          lambda: flow_pipeline.still_enrolled(home, enrolled))
+            return True, SILENT_MARKER, SILENT_MARKER, None
+        if enrolled is not None and flow_pipeline.still_enrolled(home, enrolled):
+            now = time.time()
+            scope, settings = enrolled
+            db = flow_pipeline.database(home)
+            awake = (settings.get('paused') is not True and
+                     checkin_gate.evaluate(settings, datetime.fromtimestamp(now, timezone.utc), [])[0])
+            rows = flow_local.snapshot(db, scope, now) if awake else []
+            assessed, proposal = flow_local.assessment(db, scope, rows)
+            readers = settings['_read_tools']
+            if (not awake or
+                    (not readers or 'latest_email' in readers) and (assessed or not rows)):
+                events = flow_pipeline.pending(home, enrolled, now)
+                flow_pipeline.advance(home, enrolled, events, events, now,
+                                      lambda: flow_pipeline.still_enrolled(home, enrolled),
+                                      local=(rows, proposal) if assessed else None,
+                                      scheduled_check=awake)
+                return True, SILENT_MARKER, SILENT_MARKER, None
+        return _run_check_or_job(job, flow_enrollment=enrolled, **kwargs)
+
+
+def _run_check_or_job(
     job: dict,
     *,
     defer_agent_teardown: Optional[list] = None,
@@ -5724,6 +5780,7 @@ def run_job(
     cancel_event: Optional[_CancelEventLike] = None,
     unreachable_result: Optional[dict] = None,
     watcher_context=None,
+    flow_enrollment=None,
 ) -> tuple[bool, str, str, Optional[str]]:
     """
     Execute a single cron job.
@@ -6170,6 +6227,8 @@ def run_job(
     _cron_session_var = _VAR_MAP["CLOVER_CRON_SESSION"]
     _cron_session_token = None
     _checkin_ro_token = None
+    _unanswered = None  # claimed chat records whose model call has not answered yet
+    _app_evidence = False  # connected-app text was sent: its transcript is not kept
     _non_dispatcher_token = None
     _session_db = None
     try:
@@ -6841,6 +6900,65 @@ def run_job(
                     "Job '%s': run_claim heartbeat failed", job_name, exc_info=True
                 )
 
+        _flow = None
+        if job.get("checkin_role") == "check":
+            _local_prepare = False
+            from cron import flow_local, flow_optional, flow_pipeline, flow_producers
+
+            _flow_home = Path(_get_clover_home())
+            _flow_cfg = flow_producers.current_config(_flow_home)
+            _flow = flow_pipeline.enrollment(_flow_cfg)
+            if flow_enrollment is not None and _flow != flow_enrollment:
+                flow_pipeline.revoke(_flow_home)
+                return True, SILENT_MARKER, SILENT_MARKER, None
+            if _flow is None:
+                flow_pipeline.revoke(_flow_home)
+            else:
+                if not flow_pipeline.still_enrolled(_flow_home, _flow):
+                    flow_pipeline.revoke(_flow_home)
+                    return True, SILENT_MARKER, SILENT_MARKER, None
+                _flow_events = flow_pipeline.pending(_flow_home, _flow, time.time())
+                _flow_db = flow_pipeline.database(_flow_home)
+                _local_rows = flow_local.snapshot(_flow_db, _flow[0], time.time())
+                _local_assessed, _local_proposal = flow_local.assessment(_flow_db, _flow[0], _local_rows)
+                _local_prepare = bool(_local_rows) and not _local_assessed
+                _flow_readers = [] if _local_prepare else _flow[1]["_read_tools"]
+                if not _flow_events and not _flow_readers and not _local_prepare:
+                    flow_pipeline.advance(_flow_home, _flow, [], [], time.time(),
+                                          lambda: flow_pipeline.still_enrolled(_flow_home, _flow))
+                    return True, SILENT_MARKER, SILENT_MARKER, None
+                agent.tools = [tool for tool in agent.tools
+                               if tool.get("function", {}).get("name") in _flow_readers]
+                agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
+                _live_cards = []
+                _optional_context = None
+                if _local_prepare:
+                    if not flow_local.worth_calling(_flow_db, _flow[0], _flow[1], time.time()):
+                        return True, SILENT_MARKER, SILENT_MARKER, None
+                    _fresh_rows = flow_local.claim(_flow_db, _flow[0], _local_rows)
+                    if not _fresh_rows:
+                        return True, SILENT_MARKER, SILENT_MARKER, None
+                    _new_ids = {row["source_id"] for row in _fresh_rows}
+                    _app_evidence = any(row["kind"] in flow_local._APP_KINDS for row in _local_rows)
+                    _unanswered = (_flow_db, _flow[0], _fresh_rows)
+                    _now = time.time()
+                    flow_local.record_call(_flow_db, _flow[0], _now)
+                    _live_cards = flow_local.live_cards(_flow_db, _flow[0], _now)
+                    if not _flow_events and not _app_evidence:
+                        _optional_context = flow_optional.context(_flow[1], _now)
+                    # One short answer, one request: little thinking, no retries or continuations to pay for.
+                    # Not {"enabled": False}: some models answer 400 to disabled thinking.
+                    agent.max_tokens = flow_local.MAX_OUTPUT_TOKENS
+                    agent.reasoning_config = {"enabled": True, "effort": "low"}
+                    agent._api_max_retries = 1
+                    agent._max_length_continuations = 1
+                prompt = (flow_local.prompt(
+                              _local_rows, _new_ids, _live_cards,
+                              flow_local.declined(_flow_db, _flow[0], _now),
+                              flow_local.replies(_flow_db, _flow[0]), _now,
+                              checkin_tz(_flow[1]), optional_context=_optional_context) if _local_prepare else
+                          flow_pipeline.extraction_prompt(_flow_events, _flow_readers))
+
         _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         # Preserve scheduler-scoped ContextVar state (for example skill-declared
         # env passthrough registrations) when the cron run hops into the worker
@@ -6961,6 +7079,35 @@ def run_job(
                 job_name,
             )
 
+        if _flow is not None:
+            _observed_at = time.time()
+            if not flow_pipeline.still_enrolled(_flow_home, _flow):
+                flow_pipeline.revoke(_flow_home)
+                return True, SILENT_MARKER, SILENT_MARKER, None
+            _read_evidence = flow_pipeline.tool_evidence(result.get("messages"), _flow[0],
+                                                        _flow_readers, _observed_at)
+            flow_pipeline.ingest_authorized(_flow_home, _flow_cfg, _flow[0], _read_evidence, _observed_at)
+            _flow_events = flow_pipeline.pending(_flow_home, _flow, _observed_at)
+            if _local_prepare:
+                if final_response_text in ("", "(empty)"):
+                    raise RuntimeError("follow-through check got no answer")
+                _unanswered = None
+                _local_proposal = flow_local.candidate(
+                    final_response_text, _local_rows, _new_ids, _observed_at,
+                    allow_optional=_optional_context is not None)
+                _outdated = flow_local.retired(final_response_text, _live_cards)
+                flow_local.retire(_flow_db, _flow[0], _outdated)
+                if _local_proposal is not None or _outdated or final_response_text == 'null':
+                    flow_local.remember(_flow_db, _flow[0], _local_rows, _local_proposal)
+            _observations = (_flow_events if _local_prepare else
+                             flow_pipeline.parse_observations(final_response_text, _flow_events))
+            flow_pipeline.advance(_flow_home, _flow, _flow_events, _observations, time.time(),
+                                  lambda: flow_pipeline.still_enrolled(_flow_home, _flow),
+                                  local=(_local_rows, _local_proposal),
+                                  scheduled_check=True)
+            # Structured model output is internal and must never become a cron report.
+            return True, SILENT_MARKER, SILENT_MARKER, None
+
         final_response = result.get("final_response", "") or ""
         # Recover model-mangled computer_use screenshot paths before delivery
         # media extraction (same repair as the gateway turn/background paths).
@@ -7063,6 +7210,12 @@ def run_job(
     except Exception as e:
         error_msg = f"{type(e).__name__}: {str(e)}"
         logger.exception("Job '%s' failed: %s", job_name, error_msg)
+        if _unanswered is not None:
+            try:
+                from cron import flow_local
+                flow_local.release(*_unanswered)
+            except Exception:
+                logger.warning("Job '%s': could not release records for retry", job_name, exc_info=True)
         if unreachable_result is not None:
             from cron.unreachable_retry import is_model_unreachable_failure
             unreachable_result["model_unreachable"] = is_model_unreachable_failure(e, agent)
@@ -7231,6 +7384,14 @@ def run_job(
                     "Job '%s': session lifecycle classification failed: %s",
                     job_id, e,
                 )
+            # Connected-app records are deleted when the source is turned off, so no copy may
+            # stay in a transcript. The session row keeps the token counts.
+            if _app_evidence:
+                try:
+                    for _sid in {_cron_session_id, _final_cron_session_id}:
+                        _session_db.clear_messages(_sid)
+                except (Exception, KeyboardInterrupt) as e:
+                    logger.warning("Job '%s': connected-app transcript not cleared: %s", job_id, e)
             try:
                 _session_db.end_session(
                     _final_cron_session_id, _end_reason
@@ -8228,6 +8389,20 @@ def tick(
             except Exception as _reap_exc:
                 logger.debug("Dead-owner execution reclaim failed: %s", _reap_exc)
 
+        # Recover the single owned wake after a restart or a live claim. The
+        # periodic check is not modified and remains the fallback.
+        try:
+            from cron import flow_producers
+            _flow_home = Path(_get_clover_home())
+            if (_flow_home / "cron" / "followthrough.sqlite3").is_file():
+                from cron import checkin_jobs, flow_pipeline
+                if not (_flow_home / checkin_jobs.SEEDED_MARKER).exists():
+                    binding = flow_pipeline.enrollment(flow_producers.current_config(_flow_home))
+                    if binding and binding[1].get('enabled'):
+                        checkin_jobs.seed_default_jobs()
+                flow_producers.sync_wake(_flow_home, time.time())
+        except Exception:
+            logger.debug("Follow-through wake unavailable; periodic check unchanged")
         due_jobs = get_due_jobs()
 
         # Bound the in-flight set BEFORE the dedup guard is consulted, so a

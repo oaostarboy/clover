@@ -1450,7 +1450,7 @@ def on_child_event(event_type: Any, **kw: Any) -> bool:
                             if not (e[0] == "subagent.todo" and same_child(e[1]))
                         ]
                     early.append((et, {k: kw.get(k) for k in ("todos", "status", "exit_reason", "outcome", "task_outcome", "summary", "preview",
-                                                             "task_index", "subagent_id", "title", "goal")}))
+                                                             "task_index", "subagent_id", "title", "goal", "retitled")}))
                     while len(_EARLY) > _MAX_PARTS:
                         _EARLY.pop(next(iter(_EARLY)))
                 return False
@@ -1471,18 +1471,27 @@ def _apply_child_todos(part: Part, kw: Dict[str, Any]) -> bool:
     cl = part.checklist
     if cl.state != RUNNING:
         return False
+    title = " ".join(str(kw.get("title") or "").replace("*", "").split()) if kw.get("retitled") else ""
     if not cl.kids:
+        renamed = False
+        if title:
+            # The old outcome phrase may name the old job, so the title stands alone.
+            header = f"{ACTIVE_ICON} **{_cut_word(title, 60)}**"
+            renamed, cl.header = header != cl.header, header
         changed = cl.apply_todos(kw.get("todos"))
         if changed:
             _persist_todos(part.delegation_id, 0, checklist_todos(cl.steps, cl.step_ids))
-        return changed
+        return changed or renamed
     kid = _child_for(cl, kw, bind=False)
     if kid is None or kid.state not in (PENDING, RUNNING):
         return False
+    renamed = bool(title) and title != kid.title
+    if title:
+        _note_identity(kid, kw)
     changed = _apply_todos_to(kid.steps, kw.get("todos"), kid.step_ids)
     if changed:
         _persist_todos(part.delegation_id, kid.index, checklist_todos(kid.steps, kid.step_ids))
-    return changed
+    return changed or renamed
 
 
 _ACTIVITY_EVENTS = frozenset({"subagent.start", "subagent.tool", "subagent.tool_done"})

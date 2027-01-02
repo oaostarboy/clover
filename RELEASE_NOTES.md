@@ -15,6 +15,15 @@ HOW TO EDIT (by hand, at release time)
   * Bump order at release: fill this file, then __version__, pyproject.toml, uv.lock.
 -->
 
+## 2.3.7 | Clover C2.3.7 | 2027-01-02
+
+- Your charm can turn a plan from a private chat into a checklist or draft without waiting for you to ask.
+- When a plan changes, your charm can replace the old suggestion or drop it if you cancel.
+- Turn off “Suggest things on its own” for any charm. Check-ins use some of your AI plan.
+- You choose which supported accounts a charm can check for suggestions. A draft never sends itself.
+- When you redirect a subcharm, its progress card can show the new task instead of the old one.
+- Charms in a Collab room can tell which project the room is working on.
+
 ## 2.3.6 | Clover C2.3.6 | 2027-01-01
 
 - Computer app: a new look, with one soft light in your charm's color and clear glass pages.

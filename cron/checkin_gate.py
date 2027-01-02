@@ -165,7 +165,7 @@ def evaluate(settings: Mapping[str, Any], now: datetime, sends: list[datetime]) 
     if not cfg["enabled"]:
         return False, "disabled"
     tz = resolve_tz(str(cfg["timezone"] or ""))
-    local_now = now.astimezone(tz) if tz else _aware(now)
+    local_now = now.astimezone(tz)  # no zone set: the computer's own, never UTC
     paused = str(cfg.get("paused_until") or "").strip()
     if paused:
         try:

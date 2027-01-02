@@ -506,6 +506,12 @@ def run(job, binding, *, now=None):
                         raise Denied('watcher consent changed')
                     current.update(cursor=next_cursor, status='quiet; baseline or no new headers')
                 return ''
+            # Publish only verified UID references, not private headers. Do this
+            # before cursor reservation so a failed handoff can be retried.
+            on_new_mail = getattr(binding, 'on_followthrough_mail', None)
+            if on_new_mail is not None:
+                guard()
+                on_new_mail(result['epoch'], tuple(item['id'] for item in result['items']), now)
             messages = _messages(rows, s['criteria'])
             # UTF-8 byte count bounds tokenizer tokens conservatively; the fixed
             # pinned chat route has <128 framing tokens, reserved here as bytes.

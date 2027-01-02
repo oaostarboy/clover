@@ -13,6 +13,8 @@ def run_owned(job, *, adapters=None, loop=None):
     from gateway.inbox_watcher_controls import binding_for_job
     try:
         binding = binding_for_job(job, adapters, loop)
+        from cron.flow_producers import attach_mail
+        attach_mail(binding, get_clover_home())
         run(job, binding)
     except Exception:
         # Never echo source/provider exception strings or private content.
